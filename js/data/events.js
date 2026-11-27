@@ -1,7 +1,7 @@
 // Eventos narrativos (Fase 2): reemplazan al incidente menor de la Fase 1, en saqueo y en ruta.
 // context: 'saqueo' | 'ruta'. weight: peso relativo. unless: no sale si ya tienes ese estado. good: no es un peligro.
 // fx (efectos): stats (número o rango [min, max]), cond (estado nuevo), items { itemId: ±n }, ammo (balas [min, max]),
-// lose [categoría, n] (pierdes hasta n unidades de esa categoría), hours (tiempo que pasa).
+// lose [categoría, n] (pierdes hasta n unidades de esa categoría), hours (tiempo que pasa), combat (abre el combate táctico).
 // choices: opciones del jugador { label, fx, text }. Una opción con ammo pide arma cargada y una con items negativos
 // pide tenerlos; la última opción de cada evento no pide nada, para que siempre haya salida.
 export const EVENTS = {
@@ -14,6 +14,7 @@ export const EVENTS = {
     id: 'saqueadores', context: 'saqueo', weight: 3, text: 'Un grupo de saqueadores te acorrala dentro del edificio.',
     choices: [
       { label: 'Disparar', fx: { ammo: [1, 3] }, text: 'Disparas y los saqueadores huyen.' },
+      { label: 'Pelear', fx: { combat: true }, text: 'Te preparas para pelear.' },
       { label: 'Entregar provisiones', fx: { lose: ['consumable', 2] }, text: 'Les das parte de tus provisiones y te dejan ir.' },
       { label: 'Huir', fx: { salud: -12, energia: -10 }, text: 'Escapas por una ventana, herido.' },
     ],
@@ -32,6 +33,7 @@ export const EVENTS = {
     id: 'emboscada', context: 'ruta', weight: 3, text: 'Un grupo hostil te embosca en el camino.',
     choices: [
       { label: 'Disparar', fx: { ammo: [1, 3] }, text: 'Disparas y huyen.' },
+      { label: 'Pelear', fx: { combat: true }, text: 'Te preparas para pelear.' },
       { label: 'Rodearlos', fx: { hours: 2, energia: -8 }, text: 'Das un largo rodeo hasta perderlos de vista.' },
       { label: 'Correr', fx: { salud: -12, energia: -10 }, text: 'Logras huir, herido.' },
     ],

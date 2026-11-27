@@ -51,11 +51,11 @@ export function choiceBlock(s, choice) {
 }
 
 // Dispara un evento concreto. Sin opciones se aplica al momento; con opciones queda pendiente (s.pendingEvent)
-// hasta resolveEvent. dest: destino del viaje interrumpido, para poder seguir después.
-export function startEvent(s, id, dest = null) {
+// hasta resolveEvent. dest: destino del viaje interrumpido, para poder seguir después. site: tipo de edificio (saqueo).
+export function startEvent(s, id, dest = null, site = null) {
   const ev = EVENTS[id];
   if (ev.choices) {
-    s.pendingEvent = { id, dest };
+    s.pendingEvent = { id, dest, site };
     log(s, `${ev.good ? '' : '⚠ '}${ev.text}`);
     return { id, pending: true, text: ev.text };
   }
@@ -66,24 +66,25 @@ export function startEvent(s, id, dest = null) {
 }
 
 // Sortea un evento del contexto ('saqueo' | 'ruta'), sin repetir un estado que ya tienes.
-export function rollEvent(s, context, dest = null) {
+export function rollEvent(s, context, dest = null, site = null) {
   const pool = Object.values(EVENTS).filter((e) => e.context === context && !s.player.conditions.includes(e.unless));
   let r = Math.random() * pool.reduce((t, e) => t + e.weight, 0);
   const ev = pool.find((e) => (r -= e.weight) < 0) || pool.at(-1);
-  return startEvent(s, ev.id, dest);
+  return startEvent(s, ev.id, dest, site);
 }
 
-// Resuelve el evento pendiente con la opción i. Devuelve { ok, msg, dest }.
+// Resuelve el evento pendiente con la opción i. Devuelve { ok, msg, dest, combat }; combat (opción Pelear) trae
+// { context, site, dest } para startCombat.
 export function resolveEvent(s, i) {
   const ev = EVENTS[s.pendingEvent?.id];
   const choice = ev?.choices[i];
   if (!choice) return { ok: false, msg: 'No hay nada que decidir.' };
   const block = choiceBlock(s, choice);
   if (block) return { ok: false, msg: `${block}.` };
-  const { dest } = s.pendingEvent;
+  const { dest, site = null } = s.pendingEvent;
   s.pendingEvent = null;
   const sum = apply(s, choice.fx);
   const msg = `${choice.text}${sum ? ` (${sum})` : ''}`;
   log(s, msg);
-  return { ok: true, msg, dest };
+  return { ok: true, msg, dest, combat: choice.fx.combat ? { context: ev.context, site, dest } : null };
 }

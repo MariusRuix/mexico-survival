@@ -50,7 +50,7 @@ export const weatherMods = (w) => WEATHER_MODS[w?.weather] || WEATHER_MODS.despe
 
 export function newGame() {
   const s = {
-    version: '0.2.0',
+    version: '0.3.0',
     world: { day: 1, hour: 8, weather: 'despejado', radiationFrontLat: 32.2, fire: null }, // fire: { pos, until } (fogata)
     player: {
       currentLocationId: 'juarez', // null cuando está en campo abierto
@@ -59,7 +59,7 @@ export function newGame() {
       conditions: [],
       pesoMax: 25,
       equipped: {
-        weapon: null,       // pistola, cuchillo, etc.
+        weapon: null,       // arma de fuego (el cuchillo no se equipa: cuenta con llevarlo)
         backpack: null,     // mochila ligera, táctica, etc.
         vehicle: null,      // vehículo (Fase 4)
         light: 'linterna',  // fuente de luz: sus effects solo cuentan equipada
@@ -73,7 +73,7 @@ export function newGame() {
     },
     exploredBuildings: {}, // también celdas de campo abierto: 'wild:<lat>,<lng>'
     reachedDurango: false, // objetivo de Fase 1; evita repetir el modal de victoria
-    pendingEvent: null, // { id, dest }: evento con decisión sin resolver (dest: viaje interrumpido)
+    pendingEvent: null, // { id, dest, site }: evento con decisión sin resolver (dest: viaje interrumpido; site: tipo de edificio)
     log: [],
   };
   log(s, 'El cielo del norte arde. El frente radiactivo avanza hacia el sur. Hay que moverse.');
@@ -176,7 +176,7 @@ export const EQUIP_SLOTS = ['weapon', 'backpack', 'vehicle', 'light'];
 export function equipSlot(itemId) {
   const it = ITEMS[itemId];
   if (!it) return null;
-  if (it.category === 'weapon') return 'weapon';
+  if (it.category === 'weapon' && it.effects.damage) return 'weapon'; // armas cuerpo a cuerpo: no se equipan
   if (it.category === 'gear' && it.effects.pesoMaxBonus) return 'backpack';
   if (it.category === 'gear' && it.effects.nightSpeed) return 'light';
   if (it.category === 'vehicle') return 'vehicle';
@@ -231,6 +231,8 @@ export function migrate(s) {
   if (s.world && !('fire' in s.world)) s.world.fire = null;
   if (!('pendingEvent' in s)) s.pendingEvent = null;
   if (Array.isArray(p.inventory)) for (const i of p.inventory) if (i && !Number.isFinite(i.durability)) i.durability = 100;
+  // < 0.3.0: el evento pendiente no sabía en qué tipo de edificio ocurrió.
+  if (s.pendingEvent && !('site' in s.pendingEvent)) s.pendingEvent.site = null;
   return s;
 }
 
@@ -254,7 +256,8 @@ export function deserialize(text) {
     && Array.isArray(p?.inventory) && p.inventory.every((i) => ITEMS[i?.itemId] && Number.isInteger(i.qty) && i.qty > 0 && Number.isFinite(i.durability))
     && p?.equipped && EQUIP_SLOTS.every((k) => p.equipped[k] === null || ITEMS[p.equipped[k]])
     && s.exploredBuildings && typeof s.exploredBuildings === 'object'
-    && (s.pendingEvent === null || (EVENTS[s.pendingEvent?.id]?.choices && validDest(s.pendingEvent.dest)))
+    && (s.pendingEvent === null || (EVENTS[s.pendingEvent?.id]?.choices && validDest(s.pendingEvent.dest)
+      && (s.pendingEvent.site === null || typeof s.pendingEvent.site === 'string')))
     && Array.isArray(s.log) && s.log.every((l) => typeof l === 'string');
   return ok ? s : null;
 }

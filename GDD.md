@@ -1,4 +1,4 @@
-# GDD: Éxodo Sur — Supervivencia Táctica en México (v0.2.0 — Fase 2 en curso)
+# GDD: Éxodo Sur — Supervivencia Táctica en México (v0.3.0 — Fase 3: combate táctico)
 
 ## 1. Premisa y Bucle Principal (Core Loop)
 Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación extrema avanza desde la frontera norte hacia el sur. El jugador comienza cerca de la frontera norte y debe sobrevivir viajando hacia el sur de México, administrando recursos escasos, transporte y combates tácticos por turnos.
@@ -19,7 +19,7 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
   * `/js/data/events.js` y `/js/engine/events.js` — Eventos narrativos y su resolución (Fase 2).
   * `/js/engine/travel.js` — Distancia real (fórmula Haversine), consumo de recursos por bioma/transporte/peso, estimación de viaje, descanso y encuentros.
   * `/js/engine/inventory.js` — Peso total, `pesoMax` efectivo, usar/equipar/tirar ítems y saqueo de edificios.
-  * `/js/engine/combat.js` — Combate táctico por turnos en cuadrícula 8x6 (Fase 3).
+  * `/js/data/enemies.js` y `/js/engine/combat.js` — Enemigos (vida, AP, daño, alcance, puntería, botín) y combate táctico por turnos en cuadrícula 8×6 (Fase 3).
   * `/js/ui.js` — Renderizado del DOM, bitácora y capas/marcadores de Leaflet.
   * `/tests/sim.test.mjs` — Autoprueba sin DOM (`node tests/sim.test.mjs`): coherencia de datos, fórmulas, guardado y simulación de balance.
 
@@ -27,7 +27,7 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
 * **Esquema de `GameState`:**
 
     {
-      "version": "0.2.0",
+      "version": "0.3.0",
       "world": {
         "day": 1,
         "hour": 8,
@@ -66,8 +66,8 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
       "log": []
     }
 
-* **Esquema de `Item`:** Cada ítem debe incluir `id`, `name`, `category` (`consumable`, `medical`, `material`, `weapon`, `ammo`, `gear`, `fuel`), `weight` (kg), `stackable` (boolean) y `effects` (objeto con cambios en `salud`, `energia`, `hambre`, `sed`, `radiacion`, `cures`, `pesoMaxBonus`, `nightSpeed` o `damage`/`ammo`).
-* **Catálogo (19 ítems: 15 base + 4 de crafteo):**
+* **Esquema de `Item`:** Cada ítem debe incluir `id`, `name`, `category` (`consumable`, `medical`, `material`, `weapon`, `ammo`, `gear`, `fuel`), `weight` (kg), `stackable` (boolean) y `effects` (objeto con cambios en `salud`, `energia`, `hambre`, `sed`, `radiacion`, `cures`, `pesoMaxBonus`, `nightSpeed`, `damage`/`ammo` (arma de fuego) o `melee` (daño cuerpo a cuerpo)).
+* **Catálogo (20 ítems: 15 base + 4 de crafteo + 1 de combate):**
   * `agua_purificada` (`consumable`, `0.5 kg`): `+30 sed`
   * `agua_sucia` (`consumable`, `0.5 kg`): `+20 sed`, `-6 salud`, `+3 radiacion`
   * `lata_frijoles` (`consumable`, `0.4 kg`): `+25 hambre`
@@ -79,10 +79,11 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
   * `chatarra` (`material`, `1.5 kg`), `cinta_adhesiva` (`material`, `0.2 kg`), `gasolina` (`fuel`, `0.8 kg`): reserva para crafteo (Fase 2) y vehículos (Fase 4)
   * `pistola_9mm` (`weapon`, `1.0 kg`, no apilable): `damage: 25`, `ammo: municion_9mm`
   * `municion_9mm` (`ammo`, `0.02 kg`): munición para pistola 9mm
+  * `cuchillo` (`weapon`, `0.3 kg`, no apilable; casas y talleres): `melee: 12`. **No se equipa:** en combate cuenta con solo llevarlo (el golpe usa el mejor `melee` del inventario; sin nada, puños de `8`).
   * `mochila_ligera` (`gear`, `0.8 kg`, no apilable): `+10 kg` de `pesoMax` al equiparse
   * `linterna` (`gear`, `0.4 kg`, no apilable): **solo funciona equipada** en el slot `light`. Sus efectos son `nightSpeed: 0.85` (velocidad nocturna), `searchBonus: 0.1` y `extraFindBonus: 0.1` (búsqueda; ver Saqueo; antes de 0.2.0 eran `0.15`/`0.2`). El jugador empieza con una equipada.
   * **Materiales de crafteo (Fase 2):** `lena` (`material`, `1.0 kg`; casas, talleres y campo abierto), `tela_limpia` (`material`, `0.1 kg`; casas, farmacias, hospitales), `encendedor` (`material`, `0.05 kg`; casas, tiendas, gasolineras; herramienta), `filtro_casero` (`gear`, `0.4 kg`, no apilable; solo se craftea; herramienta).
-  * **El motor no consulta ids de ítems:** usa helpers por `effects`. `equippedEffect(s, clave)` da el mejor valor entre los ítems **equipados** (luz, velocidad nocturna) y `weaponInfo(s)` el arma equipada con su `effects.ammo` y las balas disponibles. Un ítem nuevo con esos efectos funciona sin tocar el motor.
+  * **El motor no consulta ids de ítems:** usa helpers por `effects`. `equippedEffect(s, clave)` da el mejor valor entre los ítems **equipados** (luz, velocidad nocturna) y `weaponInfo(s)` el arma equipada con su `effects.ammo` y las balas disponibles; el combate usa `gun(s)` (arma equipada con `damage` y balas) y `meleeDamage(s)`. Un ítem nuevo con esos efectos funciona sin tocar el motor.
 * **Posición del jugador:** `player.pos` (`[lat, lng]`) es la posición real. `player.currentLocationId` es el id del nodo donde está, o `null` en campo abierto. Las partidas sin `pos` (anteriores a 0.1.2) se migran al cargar, tomando las coordenadas de su nodo.
 * **Esquema de `Location`:** Cada ubicación debe incluir `id`, `name`, `state`, `coords` (`[lat, lng]`), `biome` (`desierto`, `semiarido`, `sierra`, `urbano`, `selva`), `baseRadiation` (radiación ambiental base por hora), `danger` (`1-5`), `connections` (array de IDs de nodos conectados), `citySize` (`hamlet` | `town` | `city` | `metro`), `localBuildings` (edificios con nombre propio: `[tipo, nombre]`) y `buildings`. Este último no se escribe a mano: lo genera `genBuildings(id, citySize, localBuildings)` y contiene objetos con `id`, `name`, `type` y `lootPool`.
 * **Ciudades por tamaño (`CITY_TEMPLATES`):** cuántos edificios de cada tipo tiene un nodo.
@@ -118,9 +119,9 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
   * Al cambiar de día (cuando el reloj cruza `24:00`), `world.radiationFrontLat` disminuye `0.25` grados de latitud hacia el sur y se sortea el clima del nuevo día. El frente empieza en `32.2°` (en EE.UU.; pasa sobre Juárez hacia el día 3) y **se detiene en `29.0°`** (`FRONT_STOP_LAT`, antes de Chihuahua), hacia el día 14. Al sur de esa línea (punteada en el mapa) está la zona segura, aunque cerca del límite sigue habiendo radiación de fondo: en Chihuahua, unos `+0.38/h`.
   * Si la latitud actual del jugador es mayor que `world.radiationFrontLat`, la ganancia de radiación por hora se multiplica por `3`.
   * **Meta de Fase 1:** la primera llegada a `durango` (`GOAL_LOCATION`) muestra el modal "Objetivo alcanzado: Durango" con los días sobrevividos y la radiación, y los botones *Seguir explorando* y *Reiniciar*. `GameState.reachedDurango` evita que se repita. Las partidas antiguas la migran a `false`.
-* **Slots de equipo (`player.equipped`):** `weapon`, `backpack`, `vehicle` y `light`. El slot lo decide `canEquip(itemId)` (`equipSlot` en `state.js`): `category: 'weapon'` → `weapon`; `gear` con `pesoMaxBonus` → `backpack`; `gear` con `nightSpeed` → `light`; `category: 'vehicle'` → `vehicle`. Si tiras la última copia de un ítem equipado, su slot queda en `null`. Los slots `head` y `body` llegarán en la Fase 2 (máscara antigás, poncho).
+* **Slots de equipo (`player.equipped`):** `weapon`, `backpack`, `vehicle` y `light`. El slot lo decide `canEquip(itemId)` (`equipSlot` en `state.js`): `category: 'weapon'` con `damage` → `weapon` (las armas cuerpo a cuerpo no se equipan); `gear` con `pesoMaxBonus` → `backpack`; `gear` con `nightSpeed` → `light`; `category: 'vehicle'` → `vehicle`. Si tiras la última copia de un ítem equipado, su slot queda en `null`. Los slots `head` y `body` llegarán en la Fase 2 (máscara antigás, poncho).
 * **Silueta de equipo:** la pestaña Inventario muestra arriba una silueta SVG inline (`renderSilhouette`, función pura en `ui.js`). Los slots encendidos tienen colores: arma violeta (brazo izquierdo, con sus balas), mochila ámbar (torso) y luz verde (brazo derecho). El vehículo solo aparece si existe.
-* **Migración (`migrate(s)` en `state.js`):** completa los campos de versiones anteriores (`player.pos`, `reachedDurango` y, desde 0.1.4, `equipped.light`, que equipa la linterna que ya llevaba la partida, porque antes bastaba con llevarla) antes de validar. Si un guardado ya tiene el frente al sur de `FRONT_STOP_LAT`, el cambio de día no lo sube de vuelta.
+* **Migración (`migrate(s)` en `state.js`):** completa los campos de versiones anteriores (`player.pos`, `reachedDurango` y, desde 0.1.4, `equipped.light`, que equipa la linterna que ya llevaba la partida, porque antes bastaba con llevarla) antes de validar. Si un guardado ya tiene el frente al sur de `FRONT_STOP_LAT`, el cambio de día no lo sube de vuelta. Desde 0.3.0, un `pendingEvent` sin `site` lo recibe en `null`; `deserialize` acepta `site` `null` o texto.
 * **Clima (`world.weather`):** `despejado` (50%, sin cambios), `calor_extremo` (20%, `sed × 1.25`), `nublado` (20%, `sed × 0.85`), `tormenta_polvo` (10%, `sed × 1.1`, `velocidad × 0.8`, `+15%` riesgo de incidente en ruta).
 * **Transporte, peso y ciclo día/noche:**
   * A pie (base): `4.5 km/h` y `-4 energia/h`.
@@ -169,7 +170,8 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
   * **Con decisión** (`choices`): quedan en `GameState.pendingEvent = { id, dest }` hasta elegir. La UI muestra un modal que no se cierra con Escape (si el navegador lo cierra igual, se reabre; también al recargar). Mientras haya uno pendiente, `travel` y la búsqueda se rechazan.
   * **En ruta, un evento con decisión detiene el viaje:** quedas en campo abierto donde ocurrió (salvo que falten menos de `0.5 km`: entonces llegas y decides ahí). `dest` guarda el destino y, tras decidir, el modal ofrece "Seguir hacia …" (pasa por la confirmación de viaje con su estimación).
   * **Efectos (`fx`):** stats (número o rango `[min, max]`), `cond`, `items` (`±n`), `ammo` (balas `[min, max]` del arma equipada), `lose: [categoría, n]`, `hours` (pasa el tiempo). Los requisitos de una opción salen de sus efectos: `ammo` pide arma de fuego con balas, `items` negativos piden tenerlos y `lose` pide algo de esa categoría. La última opción de cada evento no pide nada.
-  * La regla puente del arma (ahuyentar sin daño) es ahora la opción **Disparar** de las emboscadas y de los saqueadores.
+  * **Disparar** (ahuyentar sin daño gastando `1–3` balas) se queda como opción rápida; **Pelear** abre el combate táctico (Fase 3).
+  * `pendingEvent = { id, dest, site }`: `site` es el tipo de edificio donde ocurrió (`null` en ruta o campo abierto); decide si salen militares.
 
 | Contexto | Evento (peso) | Tipo | Efecto / opciones |
 |---|---|---|---|
@@ -177,13 +179,30 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
 | saqueo | vidrio (2) | simple | `sangrado` |
 | saqueo | derrumbe (1) | simple | `-8 salud`, `-10 energía` |
 | saqueo | escondite (1) | simple, bueno | `+1 racion_seca`, `+1 agua_purificada` |
-| saqueo | saqueadores (3) | decisión | Disparar (`1–3` balas) · Entregar provisiones (hasta 2 consumibles) · Huir (`-12 salud`, `-10 energía`) |
+| saqueo | saqueadores (3) | decisión | Disparar (`1–3` balas) · **Pelear** (combate) · Entregar provisiones (hasta 2 consumibles) · Huir (`-12 salud`, `-10 energía`) |
 | saqueo | perro (2) | decisión | Darle una lata (`-1 lata_frijoles`) · Ahuyentarlo (`-3` a `-8 salud`) |
 | ruta | tropiezo (4) | simple | `-4` a `-8 salud` |
 | ruta | alambre (2) | simple | `sangrado` |
-| ruta | emboscada (3) | decisión | Disparar (`1–3` balas) · Rodearlos (`2 h`, `-8 energía`) · Correr (`-12 salud`, `-10 energía`) |
+| ruta | emboscada (3) | decisión | Disparar (`1–3` balas) · **Pelear** (combate) · Rodearlos (`2 h`, `-8 energía`) · Correr (`-12 salud`, `-10 energía`) |
 | ruta | viajero (2) | decisión, bueno | Darle agua (`-1 agua_purificada`, `+1 venda`) · Seguir |
 | ruta | auto (1) | decisión, bueno | Registrarlo (`0.5 h`, `-5 energía`, `+1 gasolina`, `+1 cinta_adhesiva`) · Seguir |
+
+* **Combate táctico (Fase 3, `data/enemies.js` + `engine/combat.js`):** se abre con la opción **Pelear** (`fx: { combat: true }`, sin requisitos) de `saqueadores` y `emboscada`. Se muestra en el `#modal` ensanchado (cabe en un iPhone 13 sin scroll).
+  * **Cuadrícula `8×6`:** empiezas en la columna 0 (fila al azar) y los enemigos en las 3 últimas. Se generan `7` coberturas en las columnas 1–6: **media** (`−25%` al acierto; se puede pasar; matorral 🌵 en ruta, mueble 🪑 en saqueo) y **total** (`−50%`; bloquea el paso; auto 🚙 / muro 🧱). Una cobertura protege si está pegada al objetivo **y del lado del tirador**.
+  * **Enemigos:** `1–2` con peligro 1–2, `2–3` con 3 y `3–4` con 4–5 (peligro del nodo más cercano). Cada uno es perro (25%) o saqueador; en edificios `militar`, la mitad son militares.
+
+| Enemigo | Vida | AP | Daño | Alcance | Puntería | Botín |
+|---|---|---|---|---|---|---|
+| Saqueador | 40 | 3 | 5–10 | 6 | ×0.8 | balas 1–4 (70%), lata (30%), agua (30%), venda (20%) |
+| Perro | 25 | 5 | 6–10 (mordida) | 1 | ×1 | — |
+| Militar | 60 | 4 | 10–16 | 8 | ×1 | balas 3–8 (90%), ración (40%), botiquín (20%) |
+
+  * **Tu turno (`4 AP`):** moverte `1 AP` por casilla (8 direcciones); **disparar** `2 AP` + 1 bala (daño del arma, `25` la pistola); **golpear** `2 AP` a un enemigo adyacente (`90%`, mejor `melee` o puños `8`); **curarte** `1 AP` (ítems médicos con `salud`); **huir** `1 AP` solo desde el borde: cada enemigo tiene un último turno y luego escapas. *Terminar turno* hace actuar a los enemigos.
+  * **Acierto a distancia:** `máx(5%, (90% − 7% × distancia − cobertura) × puntería)`, distancia en casillas (Chebyshev).
+  * **IA:** los perros se acercan y muerden; los demás disparan si su acierto es `≥ 35%` y si no se acercan un paso (búsqueda en anchura alrededor de las coberturas totales).
+  * **Final:** victoria (botín de los caídos), huida o muerte (Game Over). Ganar o huir pasa `0.25 h`. La bitácora del juego resume el resultado; tras un viaje interrumpido se ofrece "Seguir hacia …".
+  * **Sin guardado a mitad de combate:** el combate vive solo en memoria (no está en `GameState`). Al elegir Pelear se guarda la partida **como si hubieras elegido la última opción del evento** (Huir/Correr); mientras dura el combate no se autoguarda. Recargar a mitad equivale a haber huido.
+  * **Balance medido (IA simple sin coberturas, 400 peleas):** con pistola y 12 balas se gana ~100/99/95% con peligro 2/3/4 (pierdes ~11/22/36 de salud); con cuchillo ~100/89/53%; a puños ~98/74/35%. A puños, con peligro alto, conviene huir o entregar. El bot de la partida completa no pelea (elige Disparar o la siguiente opción sin combate): ~87% llega a Durango (~90% sin el cuchillo en el botín; el usuario prefirió dejarlo).
 
 ## 5. Progresión Geográfica de la Campaña (Norte → Sur)
 1. **Frontera Norte / Desierto (Chihuahua):** Radiación alta, calor/sed exigente, pueblos y puestos fronterizos.

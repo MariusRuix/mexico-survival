@@ -102,7 +102,7 @@ export const wildKey = ([lat, lng]) =>
   `wild:${(Math.round(lat / WILD_CELL) * WILD_CELL).toFixed(2)},${(Math.round(lng / WILD_CELL) * WILD_CELL).toFixed(2)}`;
 
 // Búsqueda común a edificios y campo abierto. Devuelve { ok, found: [{itemId, qty}], event, dark, progress, msg }.
-function search(s, key, name, pool, danger, baseChance) {
+function search(s, key, name, pool, danger, baseChance, site = null) {
   if (s.pendingEvent) return { ok: false, msg: 'Primero decide qué hacer con el evento.' };
   const progress = s.exploredBuildings[key] || 0;
   if (progress >= 100) return { ok: false, msg: `${name} ya está agotado.` };
@@ -128,7 +128,7 @@ function search(s, key, name, pool, danger, baseChance) {
   log(s, `Registras ${name}${dark ? ' a oscuras' : ''} (${next}%): ${names || 'nada útil'}.${next >= 100 ? ' Agotado.' : ''}`);
 
   // Evento narrativo (antes, incidente menor); si pide una decisión queda en s.pendingEvent.
-  const event = Math.random() < danger * 0.03 ? rollEvent(s, 'saqueo') : null;
+  const event = Math.random() < danger * 0.03 ? rollEvent(s, 'saqueo', null, site) : null;
   return { ok: true, found, event, dark, progress: next, msg: names || 'No encuentras nada útil.' };
 }
 
@@ -137,7 +137,7 @@ export function searchBuilding(s, buildingId) {
   const loc = LOCATIONS[s.player.currentLocationId];
   const bld = loc?.buildings.find((x) => x.id === buildingId);
   if (!bld) return { ok: false, msg: 'Ese edificio no está aquí.' };
-  return search(s, buildingId, bld.name, bld.lootPool, loc.danger * (BUILDING_DANGER[bld.type] || 1), FIND_CHANCE);
+  return search(s, buildingId, bld.name, bld.lootPool, loc.danger * (BUILDING_DANGER[bld.type] || 1), FIND_CHANCE, bld.type);
 }
 
 // "Registrar entorno": solo en campo abierto, limitado por celda; riesgo del terreno más cercano.

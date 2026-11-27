@@ -7,8 +7,12 @@ import { travel, tripInfo, rest, resolveDest, haversineKm } from './engine/trave
 import { searchBuilding, searchWild, wildKey, useItem, toggleEquip, dropItem, canEquip, totalWeight, pesoMaxOf } from './engine/inventory.js';
 import { craft, missing } from './engine/crafting.js';
 import { resolveEvent, choiceBlock } from './engine/events.js';
+import { ENEMIES } from './data/enemies.js';
+import { startCombat, reachable, moveTo, shoot, melee, heal, flee, endTurn, foeAt, hitChance, dist, gun, meleeDamage, healItems, onEdge, COLS, ROWS, AP, COST } from './engine/combat.js';
 
 let s = load() || newGame();
+// Combate en curso (solo en memoria: no se guarda a mitad; al elegir Pelear se guardó la partida como si hubieras huido).
+let combat = null;
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const btn = (action, label, extra = '', cls = 'border-neutral-700 hover:bg-neutral-800') =>
@@ -59,11 +63,13 @@ const player = L.circleMarker([0, 0], { radius: 7, color: '#fde68a', weight: 3, 
 const preview = L.layerGroup().addTo(map); // ruta tentativa mientras el modal de viaje está abierto
 let pendingDest = null; // destino del modal de viaje abierto (renderMap lo redibuja)
 // Con un evento pendiente hay que decidir: Escape no lo cierra y, si el navegador lo cierra igual, se vuelve a abrir.
+// Lo mismo con un combate en curso.
 $('modal').addEventListener('close', () => {
   pendingDest = null; preview.clearLayers();
-  if (s.pendingEvent && !isDead(s)) queueMicrotask(() => showEvent());
+  if (combat && !isDead(s)) queueMicrotask(() => showCombat());
+  else if (s.pendingEvent && !isDead(s)) queueMicrotask(() => showEvent());
 });
-$('modal').addEventListener('cancel', (e) => { if (s.pendingEvent && !isDead(s)) e.preventDefault(); });
+$('modal').addEventListener('cancel', (e) => { if ((combat || s.pendingEvent) && !isDead(s)) e.preventDefault(); });
 
 // Un destino viaja en data-id como id de nodo o como "lat,lng".
 const destKey = (d) => (Array.isArray(d) ? d.map((x) => x.toFixed(4)).join(',') : d);
@@ -122,6 +128,7 @@ function effectsText(effects) {
     if (k === 'nightSpeed') return `${v}× noche`;
     if (k === 'searchBonus') return `+${Math.round(v * 100)}% búsqueda`;
     if (k === 'damage') return `daño ${v}`;
+    if (k === 'melee') return `golpe ${v}`;
     return null; // ammo, extraFindBonus: se muestran en otro lado o van incluidos
   }).filter(Boolean);
   return parts.join(' · ');
@@ -353,8 +360,9 @@ function renderLog() {
 
 function render() {
   renderHeader(); renderPanel(); renderLog(); renderMap(); applyLayout();
-  save(s);
+  if (!combat) save(s); // durante el combate queda guardada la huida
   if (isDead(s)) showGameOver();
+  else if (combat && !$('modal').open) showCombat();
   else if (s.pendingEvent && !$('modal').open) showEvent(); // también al recargar con un evento sin resolver
 }
 
@@ -363,6 +371,8 @@ function modal(title, bodyHtml, actions = [['close', 'Continuar']]) {
   $('modal-title').textContent = title;
   $('modal-body').innerHTML = bodyHtml;
   $('modal-actions').innerHTML = actions.map(([a, l, x = '']) => btn(a, l, x)).join('');
+  // La cuadrícula necesita más ancho, sin pasarse de la altura disponible (8×6 casillas cuadradas).
+  $('modal').style.width = combat ? 'min(96vw, 460px, calc((100dvh - 300px) * 4 / 3 + 34px))' : '';
   if (!$('modal').open) $('modal').showModal();
 }
 const showGameOver = () => modal('Has muerto',
@@ -399,6 +409,74 @@ function showSearch(r) {
   modal(r.ok ? 'Saqueo' : 'No es posible', body);
 }
 
+// Tras decidir: el resultado y, si un viaje quedó interrumpido, la opción de seguir (pasa por la confirmación).
+function decided(title, html, dest) {
+  const d = dest && !isDead(s) && resolveDest(dest);
+  modal(title, html, d ? [['close', 'Quedarme aquí'], ['travel', `Seguir hacia ${esc(d.loc ? d.name : 'el destino')}`, `data-id="${destKey(dest)}"`]] : undefined);
+}
+
+// ---------- Combate ----------
+const FOE_ICON = { saqueador: '👤', perro: '🐕', militar: '💂' };
+const COVER_UI = { ruta: { 1: ['🌵', 'Matorral'], 2: ['🚙', 'Auto'] }, saqueo: { 1: ['🪑', 'Mueble'], 2: ['🧱', 'Muro'] } };
+
+function showCombat() {
+  const c = combat, w = gun(s), reach = reachable(c), you = c.you;
+  const cell = 'aspect-square flex flex-col items-center justify-center rounded border text-lg leading-none';
+  let grid = '';
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const f = foeAt(c, x, y), cov = c.cover[`${x},${y}`], ap = reach.get(`${x},${y}`);
+      if (you.x === x && you.y === y) {
+        grid += `<div class="${cell} border-amber-400 bg-amber-950" title="Tú">🧍</div>`;
+      } else if (f) {
+        const e = ENEMIES[f.type], i = c.foes.indexOf(f);
+        const p = w ? hitChance(c, you, f) : dist(you, f) === 1 ? 0.9 : null;
+        const can = p !== null && you.ap >= (w ? COST.shoot : COST.melee);
+        const tip = `${e.name}: ${f.hp}/${e.hp} HP${p !== null ? ` · ${w ? 'disparo' : 'golpe'} ${Math.round(p * 100)}%` : ''}`;
+        grid += `<button data-action="cmb-attack" data-i="${i}" ${can ? '' : 'disabled'} title="${esc(tip)}" class="${cell} border-red-700 bg-red-950/60 enabled:hover:bg-red-900 disabled:cursor-not-allowed">
+          ${FOE_ICON[f.type]}<span class="text-[9px] text-red-300">${f.hp}${p !== null ? ` · ${Math.round(p * 100)}%` : ''}</span></button>`;
+      } else if (cov === 2) {
+        const [icon, name] = COVER_UI[c.context][2];
+        grid += `<div class="${cell} border-neutral-600 bg-neutral-800" title="${name}: cobertura total (−50%), bloquea el paso">${icon}</div>`;
+      } else if (ap) {
+        const half = cov ? COVER_UI[c.context][1] : null;
+        grid += `<button data-action="cmb-move" data-x="${x}" data-y="${y}" title="Moverte aquí: ${ap} AP${half ? ` · ${half[1]}` : ''}" class="${cell} border-amber-800/70 bg-amber-900/20 hover:bg-amber-800/40 text-[10px] text-amber-300/80">${half ? half[0] : ''}<span>${ap}</span></button>`;
+      } else {
+        const half = cov ? COVER_UI[c.context][1] : null;
+        grid += `<div class="${cell} border-neutral-800 bg-neutral-950" ${half ? `title="${half[1]}: cobertura media (−25%)"` : ''}>${half ? half[0] : ''}</div>`;
+      }
+    }
+  }
+  const pips = Array.from({ length: AP }, (_, k) => `<span class="inline-block w-2.5 h-2.5 rounded-full ${k < you.ap ? 'bg-amber-400' : 'bg-neutral-700'}"></span>`).join(' ');
+  const html = `
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      <span>AP ${pips}</span>
+      <span class="text-red-400">Salud ${Math.round(s.player.stats.salud)}</span>
+      <span class="text-neutral-400">${w ? `🔫 ${w.ammo} bala${w.ammo === 1 ? '' : 's'} (${COST.shoot} AP)` : 'Sin arma de fuego'} · 👊 golpe ${meleeDamage(s)} (${COST.melee} AP, junto a él)</span>
+    </div>
+    <div class="grid grid-cols-8 gap-0.5 my-2 select-none">${grid}</div>
+    <p class="text-[11px] text-neutral-500">Casilla iluminada: moverte (1 AP c/u). Enemigo: atacar. Pegado a ${COVER_UI[c.context][1][0]} (−25%) o ${COVER_UI[c.context][2][0]} (−50%) te cubres del lado del tirador. Huir: desde el borde, te atacan una última vez.</p>
+    <ul class="text-xs text-neutral-400 border-t border-neutral-800 pt-1 mt-1">${c.log.slice(-3).map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`;
+  const actions = [
+    ...healItems(s).map((id) => ['cmb-heal', `Usar ${esc(ITEMS[id].name)} (${COST.heal} AP)`, `data-id="${id}" ${you.ap < COST.heal ? 'disabled' : ''}`]),
+    ['cmb-flee', `Huir (${COST.flee} AP)`, onEdge(c) && you.ap >= COST.flee ? '' : 'disabled title="Solo desde el borde"'],
+    ['cmb-end', 'Terminar turno'],
+  ];
+  modal('⚔ Combate', html, actions);
+}
+
+// Después de cada acción: sigue el combate o muestra el resultado (y ya se puede guardar).
+function combatStep() {
+  const c = combat;
+  if (!c.over) return showCombat();
+  combat = null;
+  if (c.over === 'dead') return; // render() muestra el Game Over
+  const loot = c.loot.map((l) => `<li>+ ${esc(ITEMS[l.itemId].name)} ×${l.qty}</li>`).join('');
+  decided(c.over === 'win' ? 'Victoria' : 'Escapaste',
+    `${c.over === 'win' ? `<p class="text-lime-400">Ganas el combate.</p>${loot ? `<ul>${loot}</ul>` : '<p class="text-neutral-400">No llevaban nada útil.</p>'}` : '<p class="text-orange-400">Logras escapar.</p>'}<p class="text-neutral-400 text-xs">Salud ${Math.round(s.player.stats.salud)}.</p>`,
+    c.dest);
+}
+
 // ---------- Acciones ----------
 const ACTIONS = {
   search: (el) => showSearch(searchBuilding(s, el.dataset.id)),
@@ -431,12 +509,21 @@ const ACTIONS = {
   rest8: () => rest(s, 8),
   use: (el) => useItem(s, +el.dataset.i),
   choose: (el) => {
-    const r = resolveEvent(s, +el.dataset.i);
+    const i = +el.dataset.i, ev = EVENTS[s.pendingEvent?.id];
+    // Pelear: antes de empezar se guarda la partida como si hubieras elegido huir (la última opción).
+    // Si recargas a mitad del combate, eso es lo que queda.
+    if (ev?.choices[i]?.fx.combat) { const fled = structuredClone(s); resolveEvent(fled, ev.choices.length - 1); save(fled); }
+    const r = resolveEvent(s, i);
     if (!r.ok) return;
-    // Viaje interrumpido: ofrecer seguir (pasa por la confirmación con estimación).
-    const d = r.dest && !isDead(s) && resolveDest(r.dest);
-    modal('Decisión', `<p>${esc(r.msg)}</p>`, d ? [['close', 'Quedarme aquí'], ['travel', `Seguir hacia ${esc(d.loc ? d.name : 'el destino')}`, `data-id="${destKey(r.dest)}"`]] : undefined);
+    if (r.combat) { combat = startCombat(s, r.combat); return showCombat(); }
+    decided('Decisión', `<p>${esc(r.msg)}</p>`, r.dest);
   },
+  // Combate: casilla iluminada = moverse; enemigo = disparar si puedes, si no golpear.
+  'cmb-move': (el) => { moveTo(combat, +el.dataset.x, +el.dataset.y); combatStep(); },
+  'cmb-attack': (el) => { const i = +el.dataset.i; (gun(s) ? shoot : melee)(s, combat, i); combatStep(); },
+  'cmb-heal': (el) => { heal(s, combat, el.dataset.id); combatStep(); },
+  'cmb-flee': () => { flee(s, combat); combatStep(); },
+  'cmb-end': () => { endTurn(s, combat); combatStep(); },
   craft: (el) => { const r = craft(s, el.dataset.id); if (!r.ok && !isDead(s)) modal('No es posible', `<p>${esc(r.msg)}</p>`); },
   equip: (el) => toggleEquip(s, +el.dataset.i),
   export: () => {

@@ -1,4 +1,5 @@
-// Catálogo de ítems (Fase 1 + materiales de crafteo de Fase 2). effects: cambios en stats, pesoMaxBonus, cures, daño/munición.
+// Catálogo de ítems (Fase 1 + materiales de crafteo de Fase 2 + cuchillo de Fase 3). effects: cambios en stats, pesoMaxBonus, cures,
+// damage/ammo (arma de fuego, se equipa) o melee (daño cuerpo a cuerpo: cuenta con solo llevarlo).
 export const ITEMS = {
   agua_purificada: { id: 'agua_purificada', name: 'Agua purificada', category: 'consumable', weight: 0.5, stackable: true, effects: { sed: 30 } },
   agua_sucia:      { id: 'agua_sucia', name: 'Agua sucia', category: 'consumable', weight: 0.5, stackable: true, effects: { sed: 20, salud: -6, radiacion: 3 } },
@@ -16,6 +17,7 @@ export const ITEMS = {
   filtro_casero:   { id: 'filtro_casero', name: 'Filtro casero', category: 'gear', weight: 0.4, stackable: false, effects: {} },
   gasolina:        { id: 'gasolina', name: 'Gasolina (1 L)', category: 'fuel', weight: 0.8, stackable: true, effects: {} },
   pistola_9mm:     { id: 'pistola_9mm', name: 'Pistola 9mm', category: 'weapon', weight: 1.0, stackable: false, effects: { damage: 25, ammo: 'municion_9mm' } },
+  cuchillo:        { id: 'cuchillo', name: 'Cuchillo', category: 'weapon', weight: 0.3, stackable: false, effects: { melee: 12 } },
   municion_9mm:    { id: 'municion_9mm', name: 'Munición 9mm', category: 'ammo', weight: 0.02, stackable: true, effects: {} },
   mochila_ligera:  { id: 'mochila_ligera', name: 'Mochila ligera', category: 'gear', weight: 0.8, stackable: false, effects: { pesoMaxBonus: 10 } },
   linterna:        { id: 'linterna', name: 'Linterna', category: 'gear', weight: 0.4, stackable: false, effects: { nightSpeed: 0.85, searchBonus: 0.1, extraFindBonus: 0.1 } },

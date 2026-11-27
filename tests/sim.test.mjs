@@ -8,6 +8,8 @@ import { RECIPES } from '../js/data/recipes.js';
 import { EVENTS } from '../js/data/events.js';
 import { startEvent, rollEvent, resolveEvent, choiceBlock } from '../js/engine/events.js';
 import { craft, missing } from '../js/engine/crafting.js';
+import { ENEMIES } from '../js/data/enemies.js';
+import { startCombat, hitChance, coverOf, reachable, moveTo, shoot, melee, heal, flee, endTurn, alive, dist, meleeDamage, gun, healItems, COLS, ROWS, AP } from '../js/engine/combat.js';
 import { searchBuilding, searchWild, wildKey, useItem, addItem, hasItem, dropItem, totalWeight, pesoMaxOf, toggleEquip, canEquip } from '../js/engine/inventory.js';
 
 // Datos coherentes
@@ -15,7 +17,7 @@ for (const l of Object.values(LOCATIONS)) {
   l.connections.forEach((c) => assert.ok(LOCATIONS[c]?.connections.includes(l.id), `ruta ${l.id}-${c}`));
   l.buildings.forEach((b) => b.lootPool.forEach(([id]) => assert.ok(ITEMS[id], id)));
 }
-assert.equal(Object.keys(ITEMS).length, 19);
+assert.equal(Object.keys(ITEMS).length, 20);
 for (const r of Object.values(RECIPES)) for (const part of [r.needs, r.tools || {}, r.makes]) for (const id in part) assert.ok(ITEMS[id], `${r.id}: ${id}`);
 assert.ok(Math.abs(haversineKm(LOCATIONS.juarez.coords, LOCATIONS.villa_ahumada.coords) - 120) < 5);
 
@@ -282,7 +284,7 @@ assert.ok(choiceBlock(s, EVENTS.emboscada.choices[0]));
 assert.equal(resolveEvent(s, 0).ok, false);
 assert.equal(searchBuilding(s, 'juarez_tienda_0').ok, false); // con un evento pendiente no se saquea
 assert.equal(travel(s, 'villa_ahumada').ok, false); // ni se viaja
-assert.ok(resolveEvent(s, 2).ok);
+assert.ok(resolveEvent(s, 3).ok); // Correr
 assert.deepEqual([s.player.stats.salud, s.player.stats.energia, s.pendingEvent], [88, 90, null]);
 assert.equal(resolveEvent(s, 0).ok, false); // ya no hay nada que decidir
 // Viajero: darle agua pide tenerla y la cambia por una venda
@@ -290,7 +292,7 @@ s = newGame(); startEvent(s, 'viajero');
 assert.ok(resolveEvent(s, 0).ok);
 assert.deepEqual([qty(s, 'agua_purificada'), qty(s, 'venda')], [1, 2]);
 // Saqueadores: entregar provisiones quita hasta 2 consumibles
-s = newGame(); startEvent(s, 'saqueadores'); resolveEvent(s, 1);
+s = newGame(); startEvent(s, 'saqueadores'); resolveEvent(s, 2);
 assert.equal(qty(s, 'agua_purificada') + qty(s, 'lata_frijoles'), 2);
 // Un estado que ya tienes no se repite
 s = newGame(); s.player.conditions.push('sangrado');
@@ -302,11 +304,11 @@ const r5 = withSeq([0.001, 0.6], () => travel(s, 'villa_ahumada')); // incidente
 assert.ok(r5.ok && r5.interrupted, JSON.stringify(r5));
 assert.equal(s.player.currentLocationId, null);
 assert.ok(s.player.pos[0] < LOCATIONS.juarez.coords[0] && s.player.pos[0] > LOCATIONS.villa_ahumada.coords[0]);
-assert.deepEqual(s.pendingEvent, { id: 'emboscada', dest: 'villa_ahumada' });
+assert.deepEqual(s.pendingEvent, { id: 'emboscada', dest: 'villa_ahumada', site: null });
 assert.deepEqual(deserialize(serialize(s)), s); // el evento pendiente se guarda
 assert.equal(tripInfo(s, 'villa_ahumada').offroad, false); // sigues en la carretera
 assert.equal(tripInfo(s, 'el_sueco').offroad, true);
-assert.equal(resolveEvent(s, 2).dest, 'villa_ahumada');
+assert.equal(resolveEvent(s, 3).dest, 'villa_ahumada');
 assert.ok(withRandom(0.99, () => travel(s, 'villa_ahumada')).ok);
 assert.equal(s.player.currentLocationId, 'villa_ahumada');
 // Guardado: sin pendingEvent se migra a null; un id inválido se rechaza
@@ -314,6 +316,100 @@ const sinEvento = JSON.parse(serialize(newGame())); delete sinEvento.pendingEven
 assert.equal(deserialize(JSON.stringify(sinEvento)).pendingEvent, null);
 const malEvento = JSON.parse(serialize(newGame())); malEvento.pendingEvent = { id: 'corte', dest: null }; // sin opciones
 assert.equal(deserialize(JSON.stringify(malEvento)), null);
+
+// ---------- Fase 3: combate táctico ----------
+for (const e of Object.values(ENEMIES)) e.loot.forEach(([id]) => assert.ok(ITEMS[id], `${e.id}: ${id}`));
+assert.equal(canEquip('cuchillo'), null); // el cuchillo no se equipa: cuenta con llevarlo
+// Pelear: sin requisitos; resolveEvent devuelve con qué abrir el combate (site = tipo de edificio)
+s = newGame(); startEvent(s, 'saqueadores', null, 'militar');
+assert.equal(choiceBlock(s, EVENTS.saqueadores.choices[1]), null);
+assert.deepEqual(resolveEvent(s, 1).combat, { context: 'saqueo', site: 'militar', dest: null });
+assert.equal(s.pendingEvent, null);
+// Arranque: tú en la columna 0, ellos en las 3 últimas; cantidad según el peligro (Juárez: 3 → 2–3); militares solo en edificios militares
+for (let k = 0; k < 300; k++) {
+  const c = startCombat(newGame(), { context: 'saqueo', site: k % 2 ? 'militar' : 'casa' });
+  assert.ok(c.foes.length >= 2 && c.foes.length <= 3, `${c.foes.length}`);
+  assert.equal(c.you.x, 0); assert.equal(c.you.ap, AP);
+  assert.ok(c.foes.every((f) => f.x >= COLS - 3 && f.y < ROWS && (k % 2 || f.type !== 'militar')));
+  assert.ok(Object.keys(c.cover).every((p) => !c.foes.some((f) => `${f.x},${f.y}` === p)));
+}
+// Acierto: 90% − 7% por casilla − cobertura (media 25%, total 50%) del lado del tirador
+const arena = (foes, cover = {}) => ({ context: 'ruta', site: null, dest: null, you: { x: 0, y: 0, ap: AP }, foes, cover, log: [], over: null, loot: [] });
+let c = arena([{ type: 'saqueador', hp: 40, x: 3, y: 0 }]);
+assert.equal(+hitChance(c, c.you, c.foes[0]).toFixed(2), 0.69);
+c.cover['2,0'] = 1; assert.equal(+hitChance(c, c.you, c.foes[0]).toFixed(2), 0.44);
+c.cover['4,0'] = 2; assert.equal(coverOf(c, c.foes[0], c.you), 1); // la del otro lado no cuenta
+c.cover['2,1'] = 2; assert.equal(coverOf(c, c.foes[0], c.you), 2);
+// Movimiento: 1 AP por casilla en 8 direcciones; la cobertura total bloquea el paso, la media no
+c = arena([{ type: 'saqueador', hp: 40, x: 7, y: 5 }], { '1,0': 2, '1,1': 2, '0,1': 1 });
+assert.equal(reachable(c).get('0,1'), 1);
+assert.equal(reachable(c).has('1,0'), false);
+assert.equal(reachable(c).get('2,0'), 4); // (0,1) → (1,2) → (2,1) → (2,0)
+assert.ok(moveTo(c, 2, 0).ok); assert.equal(c.you.ap, 0);
+assert.equal(moveTo(c, 3, 0).ok, false);
+// Disparar: 2 AP y 1 bala; golpe: 2 AP, adyacente, el mejor melee que lleves (puños 8, cuchillo 12)
+s = newGame(); addItem(s, 'pistola_9mm'); addItem(s, 'municion_9mm', 3);
+toggleEquip(s, s.player.inventory.findIndex((i) => i.itemId === 'pistola_9mm'));
+c = arena([{ type: 'saqueador', hp: 40, x: 1, y: 1 }, { type: 'perro', hp: 25, x: 5, y: 5 }]);
+assert.ok(withRandom(0, () => shoot(s, c, 0)).ok);
+assert.deepEqual([c.foes[0].hp, c.you.ap, qty(s, 'municion_9mm')], [15, 2, 2]);
+assert.equal(meleeDamage(s), 8);
+addItem(s, 'cuchillo'); assert.equal(meleeDamage(s), 12);
+assert.equal(melee(s, c, 1).ok, false); // lejos
+assert.ok(withRandom(0, () => melee(s, c, 0)).ok);
+assert.deepEqual([c.foes[0].hp, c.you.ap], [3, 0]);
+assert.equal(shoot(s, c, 0).ok, false); // sin AP
+// Turno enemigo: el perro se acerca (5 AP) y muerde; el saqueador pegado a ti dispara
+withRandom(0, () => endTurn(s, c));
+assert.equal(c.you.ap, AP);
+assert.ok(s.player.stats.salud < 100);
+assert.ok(dist(c.foes[1], c.you) <= 1);
+// Curarse: 1 AP; huir: 1 AP y solo desde el borde
+s.player.stats.salud = 50; assert.deepEqual(healItems(s), ['venda']);
+assert.ok(heal(s, c, 'venda').ok); assert.equal(s.player.stats.salud, 55); assert.equal(c.you.ap, AP - 1);
+c.you.x = 3; c.you.y = 3; assert.equal(flee(s, c).ok, false);
+c.you.y = 0; const sal = s.player.stats.salud; assert.ok(withRandom(0, () => flee(s, c)).ok); assert.equal(c.over, 'fled');
+assert.ok(s.player.stats.salud < sal); // te atacan mientras huyes
+assert.equal(endTurn(s, c).ok, false);
+// Victoria: botín de los caídos y 15 min
+s = newGame(); const h0 = s.world.hour; addItem(s, 'cuchillo');
+c = arena([{ type: 'saqueador', hp: 5, x: 1, y: 0 }]);
+withRandom(0, () => melee(s, c, 0));
+assert.equal(c.over, 'win'); assert.ok(c.loot.length && hasItem(s, 'municion_9mm'));
+assert.equal(s.world.hour, h0 + 0.25);
+// Muerte en combate
+s = newGame(); s.player.stats.salud = 3; c = arena([{ type: 'perro', hp: 25, x: 1, y: 0 }]);
+withRandom(0, () => endTurn(s, c));
+assert.equal(c.over, 'dead'); assert.ok(isDead(s));
+
+// Balance: peleas simuladas con una IA simple (dispara al mejor tiro; si no, se acerca y golpea; se cura bajo 40)
+const fight = (setup, danger, n = 400) => {
+  let won = 0, fled = 0, died = 0, hp = 0, bullets = 0;
+  for (let k = 0; k < n; k++) {
+    const g = newGame(); setup(g); g.player.pos = [...Object.values(LOCATIONS).find((l) => l.danger === danger).coords];
+    const b0 = qty(g, 'municion_9mm'), c = startCombat(g, { context: 'ruta' });
+    for (let turn = 0; turn < 30 && !c.over; turn++) {
+      while (!c.over && c.you.ap > 0) {
+        if (g.player.stats.salud < 40 && healItems(g).length) { heal(g, c, healItems(g).at(-1)); continue; }
+        const foes = alive(c).map((f) => c.foes.indexOf(f));
+        if (gun(g) && c.you.ap >= 2) { const i = foes.sort((a, b) => hitChance(c, c.you, c.foes[b]) - hitChance(c, c.you, c.foes[a]))[0]; shoot(g, c, i); continue; }
+        const near = foes.sort((a, b) => dist(c.you, c.foes[a]) - dist(c.you, c.foes[b]))[0];
+        if (dist(c.you, c.foes[near]) === 1 && c.you.ap >= 2) { melee(g, c, near); continue; }
+        const f = c.foes[near], opts = [...reachable(c)].filter(([, d]) => d === 1).map(([p]) => p.split(',').map(Number));
+        const step = opts.sort((a, b) => dist({ x: a[0], y: a[1] }, f) - dist({ x: b[0], y: b[1] }, f))[0];
+        if (!step || dist({ x: step[0], y: step[1] }, f) >= dist(c.you, f)) break;
+        moveTo(c, ...step);
+      }
+      if (!c.over) endTurn(g, c);
+    }
+    if (c.over === 'win') { won++; hp += 100 - g.player.stats.salud; bullets += b0 - qty(g, 'municion_9mm'); } else if (c.over === 'dead') died++; else fled++;
+  }
+  return `gana ${Math.round(won / n * 100)}% · muere ${Math.round(died / n * 100)}% · ${won ? `pierde ~${Math.round(hp / won)} salud, balas netas ${(bullets / won).toFixed(1)}` : ''}`;
+};
+const pistola = (g) => { addItem(g, 'pistola_9mm'); addItem(g, 'municion_9mm', 12); toggleEquip(g, g.player.inventory.findIndex((i) => i.itemId === 'pistola_9mm')); };
+for (const danger of [2, 3, 4]) {
+  console.log(`Combate peligro ${danger}: pistola+12 ${fight(pistola, danger)} | cuchillo ${fight((g) => addItem(g, 'cuchillo'), danger)} | puños ${fight(() => {}, danger)}`);
+}
 
 // Partida simulada con un jugador "sensato"
 const runs = 200; let wins = 0, days = 0;
@@ -338,7 +434,8 @@ for (let r = 0; r < runs; r++) {
   };
   // Eventos: la primera opción que se pueda (los datos ponen la más segura primero).
   const decide = () => {
-    while (s.pendingEvent && !isDead(s)) resolveEvent(s, EVENTS[s.pendingEvent.id].choices.findIndex((c) => !choiceBlock(s, c)));
+    // el bot no entra al combate táctico (se mide aparte): Disparar si puede, si no la siguiente opción posible
+    while (s.pendingEvent && !isDead(s)) resolveEvent(s, EVENTS[s.pendingEvent.id].choices.findIndex((c) => !c.fx.combat && !choiceBlock(s, c)));
   };
   const eat = () => {
     decide();
