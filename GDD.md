@@ -106,7 +106,7 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
   * **Escala:** en `salud`, `energia`, `hambre` y `sed`, `100` es óptimo y `0` es crítico. En `radiacion`, `0` es limpio y `100` es dosis letal.
   * `salud`: Si llega a `0`, se activa el estado de derrota (`Game Over`) con opción de reiniciar o cargar partida.
   * `energia`: Se consume al viajar a pie/bicicleta o saquear; se recupera con **Descansar 1 h** (`+10`) o **Dormir 8 h** (`+12/h`). Dormir también regenera `+1.5 salud/h` si no hay estados negativos. Junto a una fogata encendida, descansar o dormir regenera `+1 salud/h` extra (mismas condiciones).
-  * `hambre` y `sed`: Bajan cada hora de juego (`hambre`: `-1.5/h` base; `sed`: `-2.5/h` base × multiplicador de clima). En bioma `desierto`, `sed` se multiplica por `1.5x` (`-3.75/h` en clima despejado). Si llegan a `0`, duplican el daño horario de su estado negativo (`-2 salud/h` por `hambre = 0`; `-4 salud/h` por `sed = 0`).
+  * `hambre` y `sed`: Bajan cada hora de juego (`hambre`: `-1.5/h` base; `sed`: `-3/h` base (`SED_PER_HOUR`; era `-2.5/h` antes de 0.2.0) × multiplicador de clima). En bioma `desierto`, `sed` se multiplica por `1.5x` (`-4.5/h` en clima despejado). Si llegan a `0`, duplican el daño horario de su estado negativo (`-2 salud/h` por `hambre = 0`; `-4 salud/h` por `sed = 0`).
   * `radiacion`: Se acumula por hora según la latitud del jugador, `baseRadiation` del nodo y cercanía a `radiationFrontLat`:
     * `ganancia/h = baseRadiation × (1 + max(0, 1.5 − |radiationFrontLat − lat|))`
     * `× 3` si `lat > radiationFrontLat` (el frente ya te alcanzó).
@@ -162,7 +162,7 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
 | Hacer vendas | `0.25 h` | `tela_limpia`, `cinta_adhesiva` | 2 `venda` |
 
   * **Fogata (`world.fire`):** `{ pos, until }` o `null`. Es un estado del lugar: vale solo en la posición exacta donde se encendió (el jugador solo se mueve viajando) hasta `until` (horas absolutas: `(day − 1) × 24 + hour`). Encender otra la reemplaza. Las partidas anteriores a 0.2.0 la migran a `null` (y completan `durability: 100` en el inventario y `pendingEvent: null`).
-  * **Balance medido (bot, 200 partidas):** antes de la Fase 2 ~92% llegaba a Durango; bajar la linterna a 85%/45% casi no cambia nada (~92%); con crafteo, ~96%; con eventos (el bot elige la primera opción posible), ~95%. El ajuste de dificultad está pendiente.
+  * **Balance medido (bot, 200 partidas):** antes de la Fase 2 ~92% llegaba a Durango; bajar la linterna a 85%/45% casi no cambia nada (~92%); con crafteo, ~96%; con eventos (el bot elige la primera opción posible), ~95%. **Ajuste aplicado: sed `-3/h`** → ~91%. Otras palancas medidas: sed `-3.5/h` ~76%; hallazgo base `60%` ~87%.
 
 * **Eventos narrativos (Fase 2, `data/events.js` + `engine/events.js`):** reemplazan al incidente menor de la Fase 1 (`minorIncident` ya no existe). Al haber incidente se sortea un evento del contexto (`saqueo` o `ruta`) por `weight`; `unless` evita repetir un estado que ya tienes (no sale "sangrado" si ya sangras).
   * **Simples** (`fx`): se aplican al momento y van a la bitácora (con `⚠` salvo los `good`).

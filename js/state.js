@@ -6,6 +6,7 @@ const SAVE_KEY = 'exodo_sur_save';
 const LOG_MAX = 200;
 export const FRONT_PER_DAY = 0.25; // grados de latitud que baja el frente cada día
 export const FRONT_STOP_LAT = 29.0; // el frente se detiene aquí (antes de Chihuahua)
+export const SED_PER_HOUR = 3; // sed base por hora (× 1.5 en desierto, × clima); era 2.5 antes de 0.2.0
 export const STAT_KEYS = ['salud', 'energia', 'hambre', 'sed', 'radiacion'];
 
 export const WEATHER_MODS = {
@@ -137,7 +138,7 @@ export function passTime(s, hours, env = {}) {
     left -= dt;
     const wm = weatherMods(s.world);
     changeStat(s, 'hambre', -1.5 * dt);
-    changeStat(s, 'sed', -2.5 * dt * (e.biome === 'desierto' ? 1.5 : 1) * wm.sedMult);
+    changeStat(s, 'sed', -SED_PER_HOUR * dt * (e.biome === 'desierto' ? 1.5 : 1) * wm.sedMult);
     changeStat(s, 'energia', e.energia * dt);
     changeStat(s, 'radiacion', radiationPerHour(s, e.lat, e.baseRadiation) * dt);
     updateConditions(s);

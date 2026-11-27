@@ -1,6 +1,6 @@
 import { LOCATIONS } from '../data/locations.js';
 import { rollEvent } from './events.js';
-import { log, passTime, isNight, isDead, weatherMods, nearestLocation, currentLocation, inPlayArea, equippedEffect, radiationPerHour, fireHoursLeft, FRONT_STOP_LAT, FRONT_PER_DAY } from '../state.js';
+import { log, passTime, isNight, isDead, weatherMods, nearestLocation, currentLocation, inPlayArea, equippedEffect, radiationPerHour, fireHoursLeft, SED_PER_HOUR, FRONT_STOP_LAT, FRONT_PER_DAY } from '../state.js';
 import { totalWeight, pesoMaxOf, useItem } from './inventory.js';
 
 const WALK_KMH = 4.5;
@@ -96,7 +96,7 @@ export function tripInfo(s, dest) {
   const walk = km / (WALK_KMH * lf.speed * (offroad ? OFFROAD_SPEED : 1) * wm.speedMult * avgNightMult);
   const camps = Math.max(0, Math.ceil((walk * -WALK_ENERGY * lf.cost - st.energia) / (CAMP_HOURS * SLEEP_ENERGY)));
   const hours = walk + camps * CAMP_HOURS;
-  const sedDrain = hours * 2.5 * (1 + 0.5 * desert) * wm.sedMult;
+  const sedDrain = hours * SED_PER_HOUR * (1 + 0.5 * desert) * wm.sedMult;
   const rad = routeRadiation(s, s.player.pos, d.coords, hours);
   return {
     km, hours, camps, offroad, desert, blocked: false,

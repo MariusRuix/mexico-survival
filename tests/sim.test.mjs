@@ -22,11 +22,11 @@ assert.ok(Math.abs(haversineKm(LOCATIONS.juarez.coords, LOCATIONS.villa_ahumada.
 // Reglas
 let s = newGame();
 passTime(s, 1, { biome: 'desierto' });
-assert.equal(s.player.stats.sed, 75 - 3.75);
+assert.equal(s.player.stats.sed, 75 - 4.5);
 assert.equal(s.player.stats.hambre, 78.5);
 s.world.weather = 'calor_extremo';
 passTime(s, 1, { biome: 'desierto' });
-assert.equal(s.player.stats.sed, 75 - 3.75 - 3.75 * 1.25);
+assert.equal(s.player.stats.sed, 75 - 4.5 - 4.5 * 1.25);
 s.world.hour = 23.5; passTime(s, 1);
 assert.equal(s.world.day, 2); assert.equal(s.world.radiationFrontLat, 31.95);
 
