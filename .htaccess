@@ -1,0 +1,7 @@
+# Desarrollo: el navegador revalida JS/HTML/CSS en cada carga (con ETag, sin redescargar si no cambió).
+# Evita que tras una actualización se mezclen módulos ES6 viejos y nuevos (página en blanco).
+<IfModule mod_headers.c>
+  <FilesMatch "\.(js|mjs|html|css|json)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+</IfModule>

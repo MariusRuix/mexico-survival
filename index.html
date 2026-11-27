@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="es" class="h-full">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Éxodo Sur — Supervivencia Táctica</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .leaflet-container { background: #0b0b0b; }
+    .tiles-dark { filter: invert(.8) hue-rotate(180deg) brightness(1.1) contrast(.85) grayscale(.3); }
+    dialog::backdrop { background: rgb(0 0 0 / .7); }
+    .scroll-thin { scrollbar-width: thin; scrollbar-color: #444 transparent; }
+  </style>
+</head>
+<body class="h-full bg-neutral-950 text-neutral-200 font-mono text-sm flex flex-col overflow-hidden">
+
+  <!-- Barra superior: reloj, frente, stats vitales y controles de layout -->
+  <header class="border-b border-red-900/60 bg-neutral-900 px-3 py-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+    <h1 class="text-base sm:text-lg font-bold tracking-widest text-amber-500">ÉXODO SUR</h1>
+    <div id="clock" class="text-neutral-300 text-xs sm:text-sm"></div>
+    <div id="stats" class="order-last w-full grid grid-cols-3 sm:grid-cols-5 gap-x-4 gap-y-1"></div>
+    <div id="conditions" class="flex gap-1 flex-wrap"></div>
+    <div class="flex gap-2 flex-wrap ml-auto">
+      <button id="inv-btn" data-action="open-inv" aria-controls="panel"></button>
+      <button id="panel-btn" data-action="toggle-panel" aria-controls="panel" class="px-2 py-1 text-xs sm:text-sm border border-neutral-700 rounded hover:bg-neutral-800"></button>
+      <button data-action="export" class="px-2 py-1 text-xs sm:text-sm border border-neutral-700 rounded hover:bg-neutral-800">Exportar</button>
+      <label class="px-2 py-1 text-xs sm:text-sm border border-neutral-700 rounded hover:bg-neutral-800 cursor-pointer">Importar
+        <input id="import-file" type="file" accept=".json,application/json" class="sr-only">
+      </label>
+      <button data-action="new" class="px-2 py-1 text-xs sm:text-sm border border-red-800 text-red-400 rounded hover:bg-red-950">Nueva</button>
+    </div>
+  </header>
+
+  <!-- En pantallas chicas el panel va debajo del mapa; desde md, a la derecha -->
+  <main class="flex-1 flex flex-col md:flex-row min-h-0">
+    <section class="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+      <div class="relative flex-1 min-h-[200px]">
+        <div id="map" class="absolute inset-0" aria-label="Mapa de México"></div>
+        <!-- z por encima de los paneles de Leaflet (400) -->
+        <button data-action="center" title="Centrar el mapa en tu posición" class="absolute top-2 right-2 z-[1000] px-2 py-1 text-xs bg-neutral-900/90 border border-neutral-700 rounded hover:bg-neutral-800">⌖ Centrar</button>
+      </div>
+      <div class="border-t border-neutral-800 bg-neutral-900/80">
+        <div class="flex items-center gap-3 px-3 py-1.5">
+          <h2 class="text-xs uppercase tracking-wider text-neutral-500 shrink-0">Bitácora</h2>
+          <p id="log-last" class="flex-1 min-w-0 truncate text-xs"></p>
+          <button id="log-btn" data-action="toggle-log" aria-controls="log" class="ml-auto shrink-0 px-2 py-0.5 border border-neutral-700 rounded text-xs hover:bg-neutral-800"></button>
+        </div>
+        <ol id="log" class="h-32 md:h-36 overflow-y-auto scroll-thin px-3 pb-2 space-y-0.5 text-xs" aria-live="polite"></ol>
+      </div>
+    </section>
+
+    <aside id="panel" class="w-full md:w-[380px] h-[40vh] md:h-auto shrink-0 min-h-0 flex flex-col border-t md:border-t-0 md:border-l border-neutral-800 bg-neutral-900">
+      <div role="tablist" aria-label="Panel" class="flex items-stretch border-b border-neutral-800 text-xs">
+        <button id="tab-lugar" role="tab" data-action="tab" data-tab="lugar" class="flex-1 px-3 py-2 border-b-2"></button>
+        <button id="tab-inv" role="tab" data-action="tab" data-tab="inv" class="flex-1 px-3 py-2 border-b-2"></button>
+        <button data-action="toggle-panel" aria-label="Cerrar panel" title="Cerrar panel" class="px-3 text-neutral-500 hover:text-neutral-200">✕</button>
+      </div>
+      <div id="panel-body" role="tabpanel" class="flex-1 min-h-0 overflow-y-auto scroll-thin p-4 space-y-5"></div>
+    </aside>
+  </main>
+
+  <dialog id="modal" class="m-auto bg-neutral-900 text-neutral-200 border border-amber-700/60 rounded-lg p-0 w-[min(90vw,420px)]">
+    <div class="p-5 space-y-3">
+      <h3 id="modal-title" class="text-amber-500 font-bold"></h3>
+      <div id="modal-body" class="text-sm space-y-1"></div>
+      <div id="modal-actions" class="flex justify-end gap-2 pt-2"></div>
+    </div>
+  </dialog>
+
+  <script type="module" src="js/ui.js"></script>
+</body>
+</html>

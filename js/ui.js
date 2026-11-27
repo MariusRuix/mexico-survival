@@ -1,0 +1,423 @@
+import { ITEMS } from './data/items.js';
+import { LOCATIONS, BUILDING_DANGER } from './data/locations.js';
+import { newGame, save, load, serialize, deserialize, clock, isDead, saludCap, radiationPerHour, weatherMods, STAT_KEYS, PLAY_AREA, currentLocation, nearestLocation, FRONT_STOP_LAT, weaponInfo } from './state.js';
+import { travel, tripInfo, rest, resolveDest, haversineKm } from './engine/travel.js';
+import { searchBuilding, searchWild, wildKey, useItem, toggleEquip, dropItem, canEquip, totalWeight, pesoMaxOf } from './engine/inventory.js';
+
+let s = load() || newGame();
+const $ = (id) => document.getElementById(id);
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const btn = (action, label, extra = '', cls = 'border-neutral-700 hover:bg-neutral-800') =>
+  `<button data-action="${action}" ${extra} class="px-2 py-1 border rounded text-xs disabled:opacity-40 disabled:cursor-not-allowed ${cls}">${label}</button>`;
+
+const STAT_UI = {
+  salud: ['Salud', 'bg-red-600'], energia: ['Energía', 'bg-yellow-500'], hambre: ['Hambre', 'bg-orange-500'],
+  sed: ['Sed', 'bg-sky-500'], radiacion: ['Radiación', 'bg-lime-400'],
+};
+const COND_UI = { deshidratacion: 'Deshidratación', inanicion: 'Inanición', enfermedad_radiacion: 'Enf. radiación', sangrado: 'Sangrado' };
+const BIOME_UI = { desierto: 'Desierto', semiarido: 'Semiárido', sierra: 'Sierra', urbano: 'Urbano', selva: 'Selva' };
+
+// ---------- Preferencias de layout ----------
+// Clave propia: no forma parte del GameState ni de los .json exportados.
+const UI_KEY = 'exodo_sur_ui';
+const ui = (() => {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch { /* prefs corruptas o sin storage: valores por defecto */ }
+  // Sin preferencia guardada, en pantallas chicas la bitácora empieza minimizada.
+  return { logMin: typeof p.logMin === 'boolean' ? p.logMin : matchMedia('(max-width: 767px)').matches, panelOpen: p.panelOpen !== false, tab: p.tab === 'inv' ? 'inv' : 'lugar' };
+})();
+const saveUi = () => { try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch { /* sin storage: solo esta sesión */ } };
+
+// ---------- Mapa ----------
+const map = L.map('map', { zoomControl: true }).setView([28.5, -105.5], 6);
+// CARTO exige API key (gratis) desde 2026: https://carto.com/basemaps/apikey/
+// Sin key se usan tiles de OpenStreetMap oscurecidos por CSS (.tiles-dark en index.html).
+const CARTO_KEY = '';
+const tiles = CARTO_KEY
+  ? L.tileLayer(`https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`, {
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO', maxZoom: 19 })
+  : L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap contributors', maxZoom: 19, className: 'tiles-dark' });
+tiles.addTo(map);
+const W = -180, E = 0, N = 85; // franja de radiación: todo el ancho y hasta el polo
+const radZone = L.rectangle([[0, W], [N, E]], { color: '#dc2626', weight: 1, fillColor: '#dc2626', fillOpacity: 0.28, interactive: false }).addTo(map);
+const radFringe = L.rectangle([[0, W], [0, E]], { stroke: false, fillColor: '#f97316', fillOpacity: 0.12, interactive: false }).addTo(map);
+// Límite hasta donde avanzará el frente (al sur de esta línea, zona segura).
+L.polyline([[FRONT_STOP_LAT, W], [FRONT_STOP_LAT, E]], { color: '#dc2626', weight: 1, dashArray: '2 6', interactive: false }).addTo(map);
+const A = PLAY_AREA;
+L.rectangle([[A.minLat, A.minLng], [A.maxLat, A.maxLng]], { color: '#a3a3a3', weight: 1, dashArray: '6 6', fill: false, interactive: false }).addTo(map);
+// Cualquier cambio de tamaño del contenedor (bitácora, panel, ventana) recalcula el mapa: sin zonas grises ni clics desfasados.
+new ResizeObserver(() => requestAnimationFrame(() => map.invalidateSize())).observe($('map'));
+const routes = L.layerGroup().addTo(map);
+const markers = L.layerGroup().addTo(map);
+const player = L.circleMarker([0, 0], { radius: 7, color: '#fde68a', weight: 3, fillColor: '#f59e0b', fillOpacity: 1, interactive: false }).addTo(map);
+const preview = L.layerGroup().addTo(map); // ruta tentativa mientras el modal de viaje está abierto
+let pendingDest = null; // destino del modal de viaje abierto (renderMap lo redibuja)
+$('modal').addEventListener('close', () => { pendingDest = null; preview.clearLayers(); });
+
+// Un destino viaja en data-id como id de nodo o como "lat,lng".
+const destKey = (d) => (Array.isArray(d) ? d.map((x) => x.toFixed(4)).join(',') : d);
+const parseDest = (v) => (v.includes(',') ? v.split(',').map(Number) : v);
+
+// Clic en cualquier punto del mapa: viajar ahí (los marcadores de nodo no propagan su clic).
+map.on('click', (e) => {
+  if (isDead(s)) return;
+  const dest = [e.latlng.lat, e.latlng.lng];
+  if (!resolveDest(dest)) modal('Fuera de la zona jugable', '<p>Solo puedes moverte dentro del rectángulo punteado.</p>');
+  else askTravel(dest);
+});
+
+function renderMap() {
+  const here = currentLocation(s);
+  player.setLatLng(s.player.pos).bringToFront();
+  const f = s.world.radiationFrontLat;
+  radZone.setBounds([[f, W], [N, E]]);
+  radFringe.setBounds([[f - 1.5, W], [f, E]]);
+  routes.clearLayers(); markers.clearLayers(); preview.clearLayers();
+  const pd = pendingDest && resolveDest(pendingDest);
+  if (pd) {
+    L.polyline([s.player.pos, pd.coords], { color: '#fbbf24', weight: 2, dashArray: '6 6', interactive: false }).addTo(preview);
+    L.circleMarker(pd.coords, { radius: 6, color: '#fbbf24', weight: 2, fill: false, interactive: false }).addTo(preview);
+  }
+  const drawn = new Set();
+  for (const loc of Object.values(LOCATIONS)) {
+    for (const c of loc.connections) {
+      const key = [loc.id, c].sort().join('|');
+      if (drawn.has(key)) continue;
+      drawn.add(key);
+      const active = here && (loc.id === here.id || c === here.id);
+      L.polyline([loc.coords, LOCATIONS[c].coords], { color: active ? '#f59e0b' : '#525252', weight: active ? 3 : 2, dashArray: active ? null : '4 6' }).addTo(routes);
+    }
+    const isHere = loc.id === here?.id;
+    L.circleMarker(loc.coords, {
+      radius: isHere ? 9 : 6, color: isHere ? '#fbbf24' : '#a3a3a3', weight: 2,
+      fillColor: isHere ? '#f59e0b' : '#262626', fillOpacity: 1, bubblingMouseEvents: false,
+    }).bindTooltip(loc.name, { direction: 'top', permanent: isHere })
+      .on('click', () => { if (!isHere && !isDead(s)) askTravel(loc.id); })
+      .addTo(markers);
+  }
+}
+
+// ---------- Panel ----------
+const WATER = ['agua_purificada', 'agua_sucia'], FOOD = ['lata_frijoles', 'racion_seca'], CURES = ['venda', 'botiquin'];
+const count = (ids) => s.player.inventory.reduce((n, e) => n + (ids.includes(e.itemId) ? e.qty : 0), 0);
+
+// Resumen compacto de effects para el inventario (ej. "+30 sed · cura sangrado").
+const STAT_SHORT = { salud: 'salud', energia: 'energía', hambre: 'hambre', sed: 'sed', radiacion: 'rad' };
+function effectsText(effects) {
+  const parts = Object.entries(effects).map(([k, v]) => {
+    if (STAT_SHORT[k]) return `${v > 0 ? '+' : ''}${v} ${STAT_SHORT[k]}`;
+    if (k === 'cures') return `cura ${v}`;
+    if (k === 'pesoMaxBonus') return `+${v} kg`;
+    if (k === 'nightSpeed') return `${v}× noche`;
+    if (k === 'searchBonus') return `+${Math.round(v * 100)}% búsqueda`;
+    if (k === 'damage') return `daño ${v}`;
+    return null; // ammo, extraFindBonus: se muestran en otro lado o van incluidos
+  }).filter(Boolean);
+  return parts.join(' · ');
+}
+
+// Línea de estimación de un viaje (panel y modal del mapa).
+function tripEst(dest) {
+  const t = tripInfo(s, dest), to = resolveDest(dest).terrain;
+  const need = (have, n, label) => `<span class="${have < n ? 'text-red-400' : 'text-neutral-400'}">${label} ${have}/${n}</span>`;
+  const est = t.blocked ? '<span class="text-red-400">sobrepeso extremo</span>'
+    : `${t.offroad ? '<span class="text-orange-400">campo traviesa</span> · ' : ''}${Math.round(t.km)} km · ~${Math.round(t.hours)} h${t.camps ? ` · ${t.camps} campamento${t.camps > 1 ? 's' : ''}` : ''}<br>Llevar: ${need(count(WATER), t.water, 'agua')} · ${need(count(FOOD), t.food, 'comida')} · <span class="${t.frontZone || t.radArrival > 50 ? 'text-red-400' : 'text-neutral-400'}">rad ${t.rad >= 0 ? '+' : ''}${Math.round(t.rad)}</span>`;
+  const ruta = t.desert > 0 && t.desert < 1 ? ` (ruta ${Math.round(t.desert * 100)}% desierto)` : '';
+  return `Destino: ${BIOME_UI[to.biome]}${ruta} · peligro ${to.danger} · ${est}`;
+}
+
+// Riesgos que el jugador no podrá atender durante el viaje.
+function tripWarnings(id) {
+  const t = tripInfo(s, id), c = s.player.conditions, w = [];
+  if (count(WATER) < t.water) w.push(`Llevas ${count(WATER)} de ${t.water} aguas necesarias.`);
+  if (count(FOOD) < t.food) w.push(`Llevas ${count(FOOD)} de ${t.food} comidas necesarias.`);
+  if (c.includes('sangrado') && !count(CURES)) w.push('Estás sangrando y no tienes vendas (-3 salud/h).');
+  if (t.frontZone) w.push('La ruta entra en la zona del frente: radiación ×3.');
+  if (t.radArrival > 50) w.push(`Llegarías con ~${Math.round(t.radArrival)} de radiación (más de 50: enfermedad por radiación).`);
+  return w;
+}
+
+const bar = (k) => {
+  const v = s.player.stats[k], [label, color] = STAT_UI[k];
+  const cap = k === 'salud' && saludCap(s) < 100 ? ` / ${saludCap(s)}` : '';
+  return `<div class="min-w-0" title="${label}">
+    <div class="flex justify-between text-[11px] text-neutral-400"><span>${label}</span><span>${Math.round(v)}${cap}</span></div>
+    <div class="h-1.5 bg-neutral-800 rounded"><div class="h-full rounded ${color}" style="width:${v}%"></div></div></div>`;
+};
+
+function renderHeader() {
+  const w = s.world;
+  const wm = weatherMods(w);
+  const mods = [['sed', wm.sedMult], ['velocidad', wm.speedMult], ['incidentes', wm.incidentMult]]
+    .filter(([, m]) => m !== 1).map(([k, m]) => `${k} ×${m}`).join(', ');
+  const clima = mods ? `<span title="${esc(`${wm.label}: ${mods}`)}" class="underline decoration-dotted cursor-help">${esc(wm.label)}</span> <span class="text-neutral-500 text-xs">(${esc(mods)})</span>` : esc(wm.label);
+  $('clock').innerHTML = `Día <b>${w.day}</b> · ${clock(w)} · ${clima} · <span class="text-red-400">Frente ${w.radiationFrontLat.toFixed(2)}° N${w.radiationFrontLat <= FRONT_STOP_LAT ? ' (detenido)' : ''}</span>`;
+  $('stats').innerHTML = STAT_KEYS.map(bar).join('');
+  const weight = totalWeight(s), max = pesoMaxOf(s);
+  $('inv-btn').textContent = `Inventario ${weight.toFixed(1)}/${max} kg`;
+  $('inv-btn').className = `px-2 py-1 text-xs sm:text-sm border rounded hover:bg-neutral-800 ${weight > max ? 'border-orange-600 text-orange-400' : 'border-amber-800'}`;
+  $('conditions').innerHTML = s.player.conditions
+    .map((c) => `<span class="px-2 py-0.5 rounded bg-red-950 border border-red-800 text-red-300 text-xs">${esc(COND_UI[c] || c)}</span>`).join('');
+}
+
+function renderPanel() {
+  const loc = currentLocation(s), terrain = loc || nearestLocation(s.player.pos);
+  const dead = isDead(s) ? 'disabled' : '';
+  const rad = radiationPerHour(s, s.player.pos[0], terrain.baseRadiation);
+  const weight = totalWeight(s), max = pesoMaxOf(s);
+  const eq = s.player.equipped;
+
+  const wildP = s.exploredBuildings[wildKey(s.player.pos)] || 0;
+  const buildings = !loc ? `<li class="flex items-center gap-2">
+      <div class="flex-1"><div>Entorno <span class="text-[11px] text-neutral-500">(poco botín: agua sucia, latas, chatarra)</span></div>
+        <div class="h-1 bg-neutral-800 rounded mt-1"><div class="h-full bg-amber-600 rounded" style="width:${wildP}%"></div></div></div>
+      ${btn('search-wild', wildP >= 100 ? 'Agotado' : `Registrar ${wildP}%`, wildP >= 100 ? 'disabled' : dead)}</li>` : buildingList(loc, dead);
+
+  // En un nodo: sus carreteras. En campo abierto: los 2 nodos más cercanos.
+  const near = (id) => haversineKm(s.player.pos, LOCATIONS[id].coords);
+  const tripIds = loc ? loc.connections : Object.keys(LOCATIONS).sort((a, b) => near(a) - near(b)).slice(0, 2);
+  const trips = tripIds.map((id) => {
+    const to = LOCATIONS[id], dir = to.coords[0] < s.player.pos[0] ? '↓' : '↑';
+    return `<li class="flex items-center gap-2"><div class="flex-1">${dir} ${esc(to.name)}
+      <div class="text-[11px] text-neutral-500">${tripEst(id)}</div></div>
+      ${btn('travel', 'Viajar', `data-id="${id}" ${tripInfo(s, id).blocked ? 'disabled' : dead}`, 'border-amber-700 text-amber-400 hover:bg-amber-950')}</li>`;
+  }).join('');
+
+  const inv = s.player.inventory.map((e, i) => {
+    const it = ITEMS[e.itemId];
+    const equipped = Object.values(eq).includes(e.itemId);
+    const usable = ['consumable', 'medical'].includes(it.category);
+    return `<li class="flex items-center gap-1">
+      <span class="flex-1 ${equipped ? 'text-amber-400' : ''}">${esc(it.name)}${it.stackable ? ` ×${e.qty}` : ''}${equipped ? ' [E]' : ''}
+        <span class="text-neutral-500 text-[11px]">${(it.weight * e.qty).toFixed(1)} kg</span>
+        ${effectsText(it.effects) ? `<span class="block text-[11px] text-sky-300/80">${esc(effectsText(it.effects))}</span>` : ''}</span>
+      ${usable ? btn('use', 'Usar', `data-i="${i}" ${dead}`) : ''}
+      ${canEquip(e.itemId) ? btn('equip', equipped ? 'Quitar' : 'Equipar', `data-i="${i}" ${dead}`) : ''}
+      ${btn('drop', 'Tirar', `data-i="${i}" ${dead}`, 'border-neutral-800 text-neutral-400 hover:bg-neutral-800')}</li>`;
+  }).join('') || '<li class="text-neutral-500">Vacío</li>';
+
+  const over = weight > max * 1.5 ? 'text-red-500' : weight > max ? 'text-orange-400' : 'text-neutral-400';
+  const lugar = `
+    <section>
+      <h2 class="text-amber-500 font-bold text-base">${loc ? esc(loc.name) : 'Campo abierto'}</h2>
+      <p class="text-neutral-400 text-xs">${loc ? esc(loc.state) : `${Math.round(near(terrain.id))} km de ${esc(terrain.name)}`} · ${BIOME_UI[terrain.biome]} · peligro ${terrain.danger}/5</p>
+      <p class="text-xs mt-1 ${rad > 0.5 ? 'text-red-400' : 'text-lime-400'}">Radiación aquí: ${rad >= 0 ? '+' : ''}${rad.toFixed(2)}/h</p>
+      <div class="flex gap-2 mt-2">${btn('rest1', 'Descansar 1 h', dead)}${btn('rest8', 'Dormir 8 h', dead)}</div>
+    </section>
+    <section><h3 class="text-xs uppercase tracking-wider text-neutral-500 mb-2">Edificios${loc ? ` <span class="normal-case tracking-normal">· ${CITY_UI[loc.citySize]} · ${loc.buildings.length}</span>` : ''}</h3><ul class="space-y-2">${buildings}</ul></section>
+    <section><h3 class="text-xs uppercase tracking-wider text-neutral-500 mb-2">${loc ? 'Rutas' : 'Nodos cercanos'}</h3><ul class="space-y-2">${trips}</ul>
+      <p class="text-[11px] text-neutral-500 mt-2">Clic en cualquier punto del mapa para ir ahí. Fuera de carretera es campo traviesa (0.7× velocidad, +50% incidentes).</p></section>`;
+  const inventario = `
+    <section>
+      <p class="text-xs mb-2 ${over}">Peso ${weight.toFixed(1)} / ${max} kg${weight > max ? ' — sobrecargado (½ velocidad, 2× energía)' : ''}</p>
+      <div class="border-b border-neutral-800 mb-2">${renderSilhouette(s)}</div>
+      <ul class="space-y-1">${inv}</ul>
+    </section>`;
+  $('panel-body').innerHTML = ui.tab === 'inv' ? inventario : lugar;
+  $('tab-lugar').textContent = loc ? loc.name : 'Campo abierto';
+  $('tab-inv').textContent = `Inventario · ${weight.toFixed(1)}/${max} kg`;
+}
+
+// Silueta SVG del equipo (función pura: solo arma un string, sin tocar el DOM).
+function renderSilhouette(s) {
+  const eq = s.player.equipped;
+  const name = (id, empty) => (id ? esc(ITEMS[id]?.name || id) : empty);
+  const w = weaponInfo(s);
+  const ammo = w?.ammoId ? ` <span class="${w.ammo ? '' : 'text-red-400'}">(${w.ammo} bala${w.ammo === 1 ? '' : 's'})</span>` : '';
+  // Círculo de slot: encendido con su color si hay algo equipado.
+  const slot = (cx, cy, r, id, fill, stroke, text, icon, size) => `
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="${id ? fill : '#1c1917'}" stroke="${id ? stroke : '#44403c'}" stroke-width="1.5"/>
+      <text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="${size}" fill="${id ? text : '#57534e'}">${id ? icon : '·'}</text>`;
+  const part = 'fill="none" stroke="#78716c" stroke-width="2"';
+
+  return `
+  <div class="flex gap-3 items-start px-1 py-2 select-none">
+    <svg viewBox="0 0 100 160" width="80" height="128" role="img" aria-label="Silueta del personaje" class="shrink-0">
+      <rect width="100" height="160" rx="6" fill="#1c1917"/>
+      <circle cx="50" cy="22" r="14" ${part}/>
+      <rect x="30" y="38" width="40" height="52" rx="4" ${part}/>
+      <rect x="12" y="40" width="16" height="40" rx="4" ${part}/>
+      <rect x="72" y="40" width="16" height="40" rx="4" ${part}/>
+      <rect x="30" y="92" width="17" height="52" rx="4" ${part}/>
+      <rect x="53" y="92" width="17" height="52" rx="4" ${part}/>
+      ${slot(50, 64, 10, eq.backpack, '#422006', '#d97706', '#fbbf24', '🎒', 10)}
+      ${slot(20, 78, 9, eq.weapon, '#3b0764', '#a855f7', '#d8b4fe', '🔫', 9)}
+      ${slot(80, 78, 9, eq.light, '#1c3a0a', '#4ade80', '#86efac', '🔦', 9)}
+      ${eq.vehicle ? `<rect x="28" y="148" width="44" height="10" rx="3" fill="#1a2744" stroke="#3b82f6" stroke-width="1.5"/>
+      <text x="50" y="157" text-anchor="middle" font-size="8" fill="#93c5fd">🚗</text>` : ''}
+    </svg>
+    <div class="flex flex-col gap-1 text-xs text-neutral-400 min-w-0">
+      <div class="${eq.weapon ? 'text-purple-300' : ''}">🔫 ${name(eq.weapon, 'Sin arma')}${ammo}</div>
+      <div class="${eq.backpack ? 'text-amber-300' : ''}">🎒 ${name(eq.backpack, 'Sin mochila')}</div>
+      <div class="${eq.light ? 'text-green-300' : ''}">🔦 ${name(eq.light, 'Sin luz')}${eq.light ? '' : ' <span class="text-neutral-500">(de noche buscas a oscuras)</span>'}</div>
+      <div class="${eq.vehicle ? 'text-blue-300' : 'text-neutral-600'}">🚗 ${name(eq.vehicle, 'Sin vehículo')}</div>
+    </div>
+  </div>`;
+}
+
+// ---------- Edificios ----------
+const CITY_UI = { hamlet: 'caserío', town: 'pueblo', city: 'ciudad', metro: 'gran ciudad' };
+const TYPE_UI = { casa: 'Casas', tienda: 'Tiendas', farmacia: 'Farmacias', gasolinera: 'Gasolineras', taller: 'Talleres', hospital: 'Hospitales', militar: 'Instalaciones militares', purificadora: 'Agua' };
+const GROUP_FROM = 7; // con 7 o más edificios se agrupan por tipo
+const openTypes = new Set(); // grupos abiertos (solo esta sesión; sobrevive a los re-render)
+$('panel-body').addEventListener('toggle', (e) => {
+  const type = e.target.dataset?.type;
+  if (type) e.target.open ? openTypes.add(type) : openTypes.delete(type);
+}, true); // 'toggle' no burbujea: se escucha en captura
+
+function buildingRow(b, dead) {
+  const p = s.exploredBuildings[b.id] || 0;
+  return `<li class="flex items-center gap-2">
+      <div class="flex-1"><div>${esc(b.name)}</div>
+        <div class="h-1 bg-neutral-800 rounded mt-1"><div class="h-full bg-amber-600 rounded" style="width:${p}%"></div></div></div>
+      ${btn('search', p >= 100 ? 'Agotado' : `Buscar ${p}%`, `data-id="${b.id}" ${p >= 100 ? 'disabled' : dead}`)}</li>`;
+}
+
+// Lugares chicos: lista plana. Ciudades: grupos plegables por tipo con su avance.
+function buildingList(loc, dead) {
+  if (loc.buildings.length < GROUP_FROM) return loc.buildings.map((b) => buildingRow(b, dead)).join('');
+  const groups = Object.groupBy(loc.buildings, (b) => b.type);
+  return Object.entries(groups).map(([type, list]) => {
+    const done = list.filter((b) => (s.exploredBuildings[b.id] || 0) >= 100).length;
+    const risk = BUILDING_DANGER[type] ? ` <span class="text-red-400 text-xs" title="Más vigilado: más incidentes">⚠ peligro ×${BUILDING_DANGER[type]}</span>` : '';
+    return `<li><details data-type="${type}" ${openTypes.has(type) ? 'open' : ''}>
+      <summary class="cursor-pointer select-none py-1 text-neutral-300">${TYPE_UI[type] || type} <span class="text-neutral-500 text-xs">(${list.length}${done ? ` · ${done} agotado${done > 1 ? 's' : ''}` : ''})</span>${risk}</summary>
+      <ul class="space-y-2 mt-1 mb-2 pl-3 border-l border-neutral-800">${list.map((b) => buildingRow(b, dead)).join('')}</ul>
+    </details></li>`;
+  }).join('');
+}
+
+// Aplica las preferencias de layout al DOM (el mapa se recalcula solo vía ResizeObserver).
+function applyLayout() {
+  $('panel').classList.toggle('hidden', !ui.panelOpen);
+  $('panel-btn').textContent = ui.panelOpen ? 'Ocultar panel' : 'Mostrar panel';
+  $('panel-btn').setAttribute('aria-expanded', ui.panelOpen);
+  $('inv-btn').setAttribute('aria-expanded', ui.panelOpen && ui.tab === 'inv');
+  for (const tab of ['lugar', 'inv']) {
+    const on = ui.tab === tab, el = $(`tab-${tab}`);
+    el.setAttribute('aria-selected', on);
+    el.className = `flex-1 min-w-0 truncate px-3 py-2 border-b-2 ${on ? 'border-amber-500 text-amber-400' : 'border-transparent text-neutral-400 hover:text-neutral-200'}`;
+  }
+  $('log').classList.toggle('hidden', ui.logMin);
+  $('log-last').classList.toggle('hidden', !ui.logMin);
+  $('log-btn').textContent = ui.logMin ? '▴ Expandir' : '▾ Minimizar';
+  $('log-btn').setAttribute('aria-expanded', !ui.logMin);
+}
+
+function renderLog() {
+  const el = $('log');
+  el.innerHTML = s.log.map((l) => `<li class="${l.includes('⚠') ? 'text-red-400' : 'text-neutral-400'}">${esc(l)}</li>`).join('');
+  el.scrollTop = el.scrollHeight;
+  const last = s.log.at(-1) || '';
+  $('log-last').textContent = last;
+  $('log-last').className = `flex-1 min-w-0 truncate text-xs ${last.includes('⚠') ? 'text-red-400' : 'text-neutral-400'}`;
+}
+
+function render() {
+  renderHeader(); renderPanel(); renderLog(); renderMap(); applyLayout();
+  save(s);
+  if (isDead(s)) showGameOver();
+}
+
+// ---------- Modal ----------
+function modal(title, bodyHtml, actions = [['close', 'Continuar']]) {
+  $('modal-title').textContent = title;
+  $('modal-body').innerHTML = bodyHtml;
+  $('modal-actions').innerHTML = actions.map(([a, l, x = '']) => btn(a, l, x)).join('');
+  if (!$('modal').open) $('modal').showModal();
+}
+const showGameOver = () => modal('Has muerto',
+  `<p>Sobreviviste ${s.world.day} días. El frente estaba en ${s.world.radiationFrontLat.toFixed(2)}° N.</p>`,
+  [['import', 'Importar partida'], ['new-confirmed', 'Reiniciar']]);
+
+// Confirmación desde el mapa: muestra la estimación y los riesgos antes de salir.
+function askTravel(dest) {
+  const d = resolveDest(dest);
+  if (haversineKm(s.player.pos, d.coords) < 0.5) return; // ya estás ahí
+  const warn = tripWarnings(dest);
+  modal(`Viajar a ${d.name}`,
+    `<p class="text-neutral-400 text-xs">${tripEst(dest)}</p>${warn.length ? `<ul class="text-red-400 mt-2">${warn.map((w) => `<li>⚠ ${esc(w)}</li>`).join('')}</ul>` : ''}`,
+    [['close', 'Cancelar'], ['travel', 'Viajar', `data-id="${destKey(dest)}" data-confirmed="1" ${tripInfo(s, dest).blocked ? 'disabled' : ''}`]]);
+  pendingDest = dest;
+  renderMap();
+}
+
+// Resultado de una búsqueda (edificio o entorno).
+function showSearch(r) {
+  const items = r.found?.map((f) => `<li>+ ${esc(ITEMS[f.itemId].name)} ×${f.qty}</li>`).join('');
+  modal(r.ok ? 'Saqueo' : 'No es posible', `<ul>${items || `<li>${esc(r.msg)}</li>`}</ul>${r.dark ? '<p class="text-neutral-500 text-xs">Buscaste a oscuras: sin luz, de noche encuentras la mitad.</p>' : ''}${r.incident ? `<p class="text-red-400">⚠ ${esc(r.incident)}</p>` : ''}`);
+}
+
+// ---------- Acciones ----------
+const ACTIONS = {
+  search: (el) => showSearch(searchBuilding(s, el.dataset.id)),
+  'search-wild': () => showSearch(searchWild(s)),
+  travel: (el) => {
+    const dest = parseDest(el.dataset.id);
+    if (!el.dataset.confirmed) return askTravel(dest); // panel y mapa usan la misma confirmación
+    pendingDest = null;
+    const r = travel(s, dest);
+    if (r.victory) {
+      modal('Objetivo alcanzado: Durango',
+        `<p>Llegaste a Durango tras <b>${s.world.day}</b> días.</p><p>Radiación actual: <b>${Math.round(s.player.stats.radiacion)}</b> · Salud: <b>${Math.round(s.player.stats.salud)}</b></p><p class="text-neutral-400 text-xs">Puedes seguir explorando con esta partida.</p>`,
+        [['close', 'Seguir explorando'], ['new-confirmed', 'Reiniciar']]);
+    } else if (r.ok) modal(r.msg, `<p>${r.hours.toFixed(1)} h de viaje.${r.incidents ? ` <span class="text-red-400">${r.incidents} incidente(s).</span>` : ''}</p><p class="text-neutral-400">Revisa la bitácora.</p>`);
+    else if (!isDead(s)) modal('No es posible', `<p>${esc(r.msg)}</p>`);
+  },
+  drop: (el) => {
+    const e = s.player.inventory[+el.dataset.i];
+    const it = e && ITEMS[e.itemId];
+    // Equipo (no apilable o equipado): confirmar para evitar descartes accidentales.
+    if (it && !el.dataset.confirmed && (!it.stackable || Object.values(s.player.equipped).includes(e.itemId))) {
+      return modal(`¿Tirar ${it.name}?`, '<p>Lo perderás para siempre.</p>', [['close', 'Cancelar'], ['drop', 'Tirar', `data-i="${el.dataset.i}" data-confirmed="1"`]]);
+    }
+    dropItem(s, +el.dataset.i);
+    if (el.dataset.confirmed) $('modal').close();
+  },
+  center: () => map.setView(s.player.pos, Math.max(map.getZoom(), 7)),
+  rest1: () => rest(s, 1),
+  rest8: () => rest(s, 8),
+  use: (el) => useItem(s, +el.dataset.i),
+  equip: (el) => toggleEquip(s, +el.dataset.i),
+  export: () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([serialize(s)], { type: 'application/json' }));
+    a.download = `exodo-sur-dia${s.world.day}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  },
+  import: () => $('import-file').click(),
+  new: () => modal('¿Nueva partida?', '<p>Se perderá la partida actual (exporta antes si quieres conservarla).</p>', [['close', 'Cancelar'], ['new-confirmed', 'Empezar']]),
+  'new-confirmed': () => { s = newGame(); $('modal').close(); },
+  close: () => $('modal').close(),
+  // Layout (solo preferencias visuales)
+  'toggle-log': () => { ui.logMin = !ui.logMin; saveUi(); },
+  'toggle-panel': () => { ui.panelOpen = !ui.panelOpen; saveUi(); },
+  tab: (el) => { ui.tab = el.dataset.tab === 'inv' ? 'inv' : 'lugar'; ui.panelOpen = true; saveUi(); },
+  'open-inv': () => {
+    if (ui.panelOpen && ui.tab === 'inv') ui.panelOpen = false;
+    else Object.assign(ui, { panelOpen: true, tab: 'inv' });
+    saveUi();
+  },
+};
+
+document.addEventListener('click', (ev) => {
+  const el = ev.target.closest('[data-action]');
+  if (!el || el.disabled || !ACTIONS[el.dataset.action]) return;
+  ACTIONS[el.dataset.action](el);
+  render();
+});
+
+$('import-file').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  const loaded = deserialize(await file.text());
+  if (!loaded) return modal('Archivo inválido', '<p>No es una partida válida de Éxodo Sur.</p>');
+  s = loaded;
+  if ($('modal').open) $('modal').close();
+  render();
+});
+
+render();
