@@ -1,10 +1,12 @@
 // Autoprueba sin DOM: node tests/sim.test.mjs
 import assert from 'node:assert/strict';
-import { newGame, serialize, deserialize, isDead, passTime, minorIncident, inPlayArea, FRONT_STOP_LAT, equippedEffect, weaponInfo, migrate } from '../js/state.js';
+import { newGame, serialize, deserialize, isDead, passTime, inPlayArea, FRONT_STOP_LAT, equippedEffect, weaponInfo, migrate } from '../js/state.js';
 import { LOCATIONS, CITY_TEMPLATES, LEGACY_BUILDING_IDS, genBuildings } from '../js/data/locations.js';
 import { ITEMS } from '../js/data/items.js';
 import { haversineKm, travel, rest, tripInfo, routeRadiation } from '../js/engine/travel.js';
 import { RECIPES } from '../js/data/recipes.js';
+import { EVENTS } from '../js/data/events.js';
+import { startEvent, rollEvent, resolveEvent, choiceBlock } from '../js/engine/events.js';
 import { craft, missing } from '../js/engine/crafting.js';
 import { searchBuilding, searchWild, wildKey, useItem, addItem, hasItem, dropItem, totalWeight, pesoMaxOf, toggleEquip, canEquip } from '../js/engine/inventory.js';
 
@@ -61,10 +63,11 @@ assert.equal(pesoMaxOf(s), 35);
 s = newGame(); s.player.stats.radiacion = 100; s.player.stats.sed = 0; passTime(s, 1, { lat: 31, baseRadiation: 0 });
 assert.equal(s.player.stats.salud, 40 - 4 - 2);
 
-// Pistola + munición ahuyentan al grupo hostil
+// Pistola + munición ahuyentan al grupo hostil (opción "Disparar" de la emboscada)
 s = newGame(); addItem(s, 'pistola_9mm'); addItem(s, 'municion_9mm', 5);
 toggleEquip(s, s.player.inventory.findIndex((i) => i.itemId === 'pistola_9mm'));
-const rnd = Math.random; Math.random = () => 0.9; minorIncident(s); Math.random = rnd;
+startEvent(s, 'emboscada');
+assert.ok(resolveEvent(s, 0).ok);
 assert.equal(s.player.stats.salud, 100);
 assert.ok(s.player.inventory.find((i) => i.itemId === 'municion_9mm').qty < 5);
 
@@ -146,7 +149,7 @@ legacy.exploredBuildings = { juarez_oxxo: 60, chi_militar: 100, fantasma_1: 40, 
 assert.deepEqual(deserialize(JSON.stringify(legacy)).exploredBuildings, { juarez_tienda_0: 60, chihuahua_militar_0: 100, 'wild:30.20,-105.60': 22 });
 assert.equal(LOCATIONS.juarez.buildings.find((b) => b.id === 'juarez_militar_0').name, 'Puesto fronterizo');
 // Edificios militares: más peligro (danger 3 × 1.5 × 3% = 13.5% vs 9% en una tienda)
-const incidentAt = (id) => { const g = newGame(); return withRandom(0.12, () => searchBuilding(g, id)).incident !== null; };
+const incidentAt = (id) => { const g = newGame(); return withRandom(0.12, () => searchBuilding(g, id)).event !== null; };
 assert.equal(incidentAt('juarez_militar_0'), true);
 assert.equal(incidentAt('juarez_tienda_0'), false);
 
@@ -265,6 +268,53 @@ assert.equal(migrada.world.fire, null); assert.equal(migrada.player.inventory[0]
 const malaFogata = JSON.parse(serialize(newGame())); malaFogata.world.fire = { pos: 'x' };
 assert.equal(deserialize(JSON.stringify(malaFogata)), null);
 
+// ---------- Fase 2: eventos narrativos ----------
+// Datos: ítems válidos y la última opción de cada evento siempre se puede elegir (aun con el inventario vacío)
+const vacio = newGame(); vacio.player.inventory = []; vacio.player.equipped.light = null;
+for (const e of Object.values(EVENTS)) {
+  assert.ok(['saqueo', 'ruta'].includes(e.context) && e.weight > 0, e.id);
+  for (const fx of [e.fx, ...(e.choices || []).map((c) => c.fx)].filter(Boolean)) for (const id in fx.items || {}) assert.ok(ITEMS[id], `${e.id}: ${id}`);
+  if (e.choices) assert.equal(choiceBlock(vacio, e.choices.at(-1)), null, `${e.id}: sin salida`);
+}
+// Sin arma no se puede disparar; huir cuesta salud y energía
+s = newGame(); startEvent(s, 'emboscada');
+assert.ok(choiceBlock(s, EVENTS.emboscada.choices[0]));
+assert.equal(resolveEvent(s, 0).ok, false);
+assert.equal(searchBuilding(s, 'juarez_tienda_0').ok, false); // con un evento pendiente no se saquea
+assert.equal(travel(s, 'villa_ahumada').ok, false); // ni se viaja
+assert.ok(resolveEvent(s, 2).ok);
+assert.deepEqual([s.player.stats.salud, s.player.stats.energia, s.pendingEvent], [88, 90, null]);
+assert.equal(resolveEvent(s, 0).ok, false); // ya no hay nada que decidir
+// Viajero: darle agua pide tenerla y la cambia por una venda
+s = newGame(); startEvent(s, 'viajero');
+assert.ok(resolveEvent(s, 0).ok);
+assert.deepEqual([qty(s, 'agua_purificada'), qty(s, 'venda')], [1, 2]);
+// Saqueadores: entregar provisiones quita hasta 2 consumibles
+s = newGame(); startEvent(s, 'saqueadores'); resolveEvent(s, 1);
+assert.equal(qty(s, 'agua_purificada') + qty(s, 'lata_frijoles'), 2);
+// Un estado que ya tienes no se repite
+s = newGame(); s.player.conditions.push('sangrado');
+for (let k = 0; k < 200; k++) { const g = JSON.parse(serialize(s)); assert.notEqual(rollEvent(g, 'saqueo').id, 'vidrio'); }
+// Un evento con decisión en ruta detiene el viaje en campo abierto; luego se puede seguir
+const withSeq = (seq, fn) => { const r = Math.random; let k = 0; Math.random = () => (k < seq.length ? seq[k++] : 0.99); try { return fn(); } finally { Math.random = r; } };
+s = supplied(newGame());
+const r5 = withSeq([0.001, 0.6], () => travel(s, 'villa_ahumada')); // incidente en la 1.ª hora; 0.6 → emboscada
+assert.ok(r5.ok && r5.interrupted, JSON.stringify(r5));
+assert.equal(s.player.currentLocationId, null);
+assert.ok(s.player.pos[0] < LOCATIONS.juarez.coords[0] && s.player.pos[0] > LOCATIONS.villa_ahumada.coords[0]);
+assert.deepEqual(s.pendingEvent, { id: 'emboscada', dest: 'villa_ahumada' });
+assert.deepEqual(deserialize(serialize(s)), s); // el evento pendiente se guarda
+assert.equal(tripInfo(s, 'villa_ahumada').offroad, false); // sigues en la carretera
+assert.equal(tripInfo(s, 'el_sueco').offroad, true);
+assert.equal(resolveEvent(s, 2).dest, 'villa_ahumada');
+assert.ok(withRandom(0.99, () => travel(s, 'villa_ahumada')).ok);
+assert.equal(s.player.currentLocationId, 'villa_ahumada');
+// Guardado: sin pendingEvent se migra a null; un id inválido se rechaza
+const sinEvento = JSON.parse(serialize(newGame())); delete sinEvento.pendingEvent;
+assert.equal(deserialize(JSON.stringify(sinEvento)).pendingEvent, null);
+const malEvento = JSON.parse(serialize(newGame())); malEvento.pendingEvent = { id: 'corte', dest: null }; // sin opciones
+assert.equal(deserialize(JSON.stringify(malEvento)), null);
+
 // Partida simulada con un jugador "sensato"
 const runs = 200; let wins = 0, days = 0;
 for (let r = 0; r < runs; r++) {
@@ -286,7 +336,12 @@ for (let r = 0; r < runs; r++) {
     if (qty(s, 'agua_sucia') >= 2 && missing(s, 'hervir_agua').length) craft(s, 'fogata');
     while (craft(s, 'hervir_agua').ok);
   };
+  // Eventos: la primera opción que se pueda (los datos ponen la más segura primero).
+  const decide = () => {
+    while (s.pendingEvent && !isDead(s)) resolveEvent(s, EVENTS[s.pendingEvent.id].choices.findIndex((c) => !choiceBlock(s, c)));
+  };
   const eat = () => {
+    decide();
     if (isDead(s)) return;
     gearUp(); autoCraft();
     for (const [stat, ids, lim] of [['sed', ['agua_purificada', 'agua_sucia'], 50], ['hambre', ['racion_seca', 'lata_frijoles'], 50], ['radiacion', ['pastillas_yodo', 'carbon_activado'], 40]]) {
@@ -321,8 +376,9 @@ for (let r = 0; r < runs; r++) {
     }
     if (s.player.stats.energia < 60) rest(s, 8); eat();
     // viaje en tramos: comer entre llegadas no es posible, así que se mide tal cual
-    travel(s, next); eat();
-    if (isDead(s)) break;
+    // un evento puede detener el viaje: se decide y se sigue
+    for (let k = 0; k < 20 && s.player.currentLocationId !== next && !isDead(s); k++) { travel(s, next); eat(); }
+    if (isDead(s) || s.player.currentLocationId !== next) break; // atascado (p. ej. sobrepeso en campo abierto): cuenta como derrota
   }
   if (!isDead(s) && s.player.currentLocationId === 'durango') wins++;
   days += s.world.day;

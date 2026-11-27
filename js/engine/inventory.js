@@ -1,6 +1,7 @@
 import { ITEMS } from '../data/items.js';
 import { LOCATIONS, WILD_POOL, BUILDING_DANGER } from '../data/locations.js';
-import { log, changeStat, passTime, minorIncident, updateConditions, isDead, isNight, STAT_KEYS, equippedEffect, equipSlot, nearestLocation } from '../state.js';
+import { rollEvent } from './events.js';
+import { log, changeStat, passTime, updateConditions, isDead, isNight, STAT_KEYS, equippedEffect, equipSlot, nearestLocation } from '../state.js';
 
 export const totalWeight = (s) =>
   s.player.inventory.reduce((sum, i) => sum + ITEMS[i.itemId].weight * i.qty, 0);
@@ -100,8 +101,9 @@ const FIND_CHANCE = 0.75, EXTRA_CHANCE = 0.35, WILD_FIND_CHANCE = 0.35, WILD_CEL
 export const wildKey = ([lat, lng]) =>
   `wild:${(Math.round(lat / WILD_CELL) * WILD_CELL).toFixed(2)},${(Math.round(lng / WILD_CELL) * WILD_CELL).toFixed(2)}`;
 
-// Búsqueda común a edificios y campo abierto. Devuelve { ok, found: [{itemId, qty}], incident, dark, progress, msg }.
+// Búsqueda común a edificios y campo abierto. Devuelve { ok, found: [{itemId, qty}], event, dark, progress, msg }.
 function search(s, key, name, pool, danger, baseChance) {
+  if (s.pendingEvent) return { ok: false, msg: 'Primero decide qué hacer con el evento.' };
   const progress = s.exploredBuildings[key] || 0;
   if (progress >= 100) return { ok: false, msg: `${name} ya está agotado.` };
   if (s.player.stats.energia < 5) return { ok: false, msg: 'Estás demasiado agotado para buscar. Descansa.' };
@@ -125,8 +127,9 @@ function search(s, key, name, pool, danger, baseChance) {
   const names = found.map((f) => `${ITEMS[f.itemId].name} x${f.qty}`).join(', ');
   log(s, `Registras ${name}${dark ? ' a oscuras' : ''} (${next}%): ${names || 'nada útil'}.${next >= 100 ? ' Agotado.' : ''}`);
 
-  const incident = Math.random() < danger * 0.03 ? minorIncident(s) : null;
-  return { ok: true, found, incident, dark, progress: next, msg: names || 'No encuentras nada útil.' };
+  // Evento narrativo (antes, incidente menor); si pide una decisión queda en s.pendingEvent.
+  const event = Math.random() < danger * 0.03 ? rollEvent(s, 'saqueo') : null;
+  return { ok: true, found, event, dark, progress: next, msg: names || 'No encuentras nada útil.' };
 }
 
 export function searchBuilding(s, buildingId) {

@@ -1,5 +1,6 @@
 import { ITEMS } from './data/items.js';
 import { LOCATIONS, LEGACY_BUILDING_IDS } from './data/locations.js';
+import { EVENTS } from './data/events.js';
 
 const SAVE_KEY = 'exodo_sur_save';
 const LOG_MAX = 200;
@@ -71,6 +72,7 @@ export function newGame() {
     },
     exploredBuildings: {}, // también celdas de campo abierto: 'wild:<lat>,<lng>'
     reachedDurango: false, // objetivo de Fase 1; evita repetir el modal de victoria
+    pendingEvent: null, // { id, dest }: evento con decisión sin resolver (dest: viaje interrumpido)
     log: [],
   };
   log(s, 'El cielo del norte arde. El frente radiactivo avanza hacia el sur. Hay que moverse.');
@@ -193,38 +195,9 @@ export function weaponInfo(s) {
   return { item: ITEMS[id], ammoId, ammo };
 }
 
-// Arma de fuego equipada con al menos 1 bala: ahuyenta encuentros hostiles (hasta el combate de Fase 3).
-const armed = (s) => { const w = weaponInfo(s); return !!w?.ammoId && w.ammo > 0; };
-
 // Frente tras un cambio de día. Un guardado que ya está al sur del límite no se sube de vuelta a FRONT_STOP_LAT.
 export const frontAfterDay = (front) =>
   (front <= FRONT_STOP_LAT ? front : +Math.max(FRONT_STOP_LAT, front - FRONT_PER_DAY).toFixed(2));
-
-// Incidente menor (saqueo o viaje). Devuelve el texto del incidente.
-export function minorIncident(s) {
-  const r = Math.random();
-  let msg;
-  if (r < 0.5) {
-    const d = 5 + Math.floor(Math.random() * 6);
-    changeStat(s, 'salud', -d);
-    msg = `Te cortas con metal oxidado (-${d} salud).`;
-  } else if (r < 0.75 && !has(s, 'sangrado')) {
-    s.player.conditions.push('sangrado');
-    msg = 'Una herida profunda: estás sangrando.';
-  } else if (armed(s)) {
-    const ammo = s.player.inventory.find((i) => i.itemId === weaponInfo(s).ammoId);
-    const shots = Math.min(ammo.qty, 1 + Math.floor(Math.random() * 3));
-    ammo.qty -= shots;
-    if (!ammo.qty) s.player.inventory.splice(s.player.inventory.indexOf(ammo), 1);
-    msg = `Un grupo hostil te embosca. Disparas ${shots} tiro(s) y huyen.`;
-  } else {
-    changeStat(s, 'salud', -12);
-    changeStat(s, 'energia', -10);
-    msg = 'Un grupo hostil te embosca. Logras huir herido (-12 salud, -10 energía).';
-  }
-  log(s, `⚠ ${msg}`);
-  return msg;
-}
 
 // ---------- Guardado / carga ----------
 export const serialize = (s) => JSON.stringify(s, null, 2);
@@ -255,9 +228,13 @@ export function migrate(s) {
   }
   // < 0.2.0: sin fogata; la durabilidad ahora se usa (herramientas de crafteo).
   if (s.world && !('fire' in s.world)) s.world.fire = null;
+  if (!('pendingEvent' in s)) s.pendingEvent = null;
   if (Array.isArray(p.inventory)) for (const i of p.inventory) if (i && !Number.isFinite(i.durability)) i.durability = 100;
   return s;
 }
+
+// Destino guardado de un viaje interrumpido: nada, un nodo o un punto de la zona jugable.
+const validDest = (d) => d === null || !!LOCATIONS[d] || (Array.isArray(d) && d.length === 2 && d.every(Number.isFinite) && inPlayArea(d));
 
 // Valida un JSON externo (archivo importado o localStorage). Devuelve el estado o null.
 export function deserialize(text) {
@@ -276,6 +253,7 @@ export function deserialize(text) {
     && Array.isArray(p?.inventory) && p.inventory.every((i) => ITEMS[i?.itemId] && Number.isInteger(i.qty) && i.qty > 0 && Number.isFinite(i.durability))
     && p?.equipped && EQUIP_SLOTS.every((k) => p.equipped[k] === null || ITEMS[p.equipped[k]])
     && s.exploredBuildings && typeof s.exploredBuildings === 'object'
+    && (s.pendingEvent === null || (EVENTS[s.pendingEvent?.id]?.choices && validDest(s.pendingEvent.dest)))
     && Array.isArray(s.log) && s.log.every((l) => typeof l === 'string');
   return ok ? s : null;
 }

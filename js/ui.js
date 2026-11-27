@@ -1,10 +1,12 @@
 import { ITEMS } from './data/items.js';
 import { RECIPES } from './data/recipes.js';
+import { EVENTS } from './data/events.js';
 import { LOCATIONS, BUILDING_DANGER } from './data/locations.js';
 import { newGame, save, load, serialize, deserialize, clock, isDead, saludCap, radiationPerHour, weatherMods, STAT_KEYS, PLAY_AREA, currentLocation, nearestLocation, FRONT_STOP_LAT, weaponInfo, fireHoursLeft } from './state.js';
 import { travel, tripInfo, rest, resolveDest, haversineKm } from './engine/travel.js';
 import { searchBuilding, searchWild, wildKey, useItem, toggleEquip, dropItem, canEquip, totalWeight, pesoMaxOf } from './engine/inventory.js';
 import { craft, missing } from './engine/crafting.js';
+import { resolveEvent, choiceBlock } from './engine/events.js';
 
 let s = load() || newGame();
 const $ = (id) => document.getElementById(id);
@@ -56,7 +58,12 @@ const markers = L.layerGroup().addTo(map);
 const player = L.circleMarker([0, 0], { radius: 7, color: '#fde68a', weight: 3, fillColor: '#f59e0b', fillOpacity: 1, interactive: false }).addTo(map);
 const preview = L.layerGroup().addTo(map); // ruta tentativa mientras el modal de viaje está abierto
 let pendingDest = null; // destino del modal de viaje abierto (renderMap lo redibuja)
-$('modal').addEventListener('close', () => { pendingDest = null; preview.clearLayers(); });
+// Con un evento pendiente hay que decidir: Escape no lo cierra y, si el navegador lo cierra igual, se vuelve a abrir.
+$('modal').addEventListener('close', () => {
+  pendingDest = null; preview.clearLayers();
+  if (s.pendingEvent && !isDead(s)) queueMicrotask(() => showEvent());
+});
+$('modal').addEventListener('cancel', (e) => { if (s.pendingEvent && !isDead(s)) e.preventDefault(); });
 
 // Un destino viaja en data-id como id de nodo o como "lat,lng".
 const destKey = (d) => (Array.isArray(d) ? d.map((x) => x.toFixed(4)).join(',') : d);
@@ -173,7 +180,7 @@ function renderPanel() {
 
   const wildP = s.exploredBuildings[wildKey(s.player.pos)] || 0;
   const buildings = !loc ? `<li class="flex items-center gap-2">
-      <div class="flex-1"><div>Entorno <span class="text-[11px] text-neutral-500">(poco botín: agua sucia, latas, chatarra)</span></div>
+      <div class="flex-1"><div>Entorno <span class="text-[11px] text-neutral-500">(poco botín: agua sucia, latas, chatarra, leña)</span></div>
         <div class="h-1 bg-neutral-800 rounded mt-1"><div class="h-full bg-amber-600 rounded" style="width:${wildP}%"></div></div></div>
       ${btn('search-wild', wildP >= 100 ? 'Agotado' : `Registrar ${wildP}%`, wildP >= 100 ? 'disabled' : dead)}</li>` : buildingList(loc, dead);
 
@@ -348,6 +355,7 @@ function render() {
   renderHeader(); renderPanel(); renderLog(); renderMap(); applyLayout();
   save(s);
   if (isDead(s)) showGameOver();
+  else if (s.pendingEvent && !$('modal').open) showEvent(); // también al recargar con un evento sin resolver
 }
 
 // ---------- Modal ----------
@@ -373,10 +381,22 @@ function askTravel(dest) {
   renderMap();
 }
 
-// Resultado de una búsqueda (edificio o entorno).
+// Evento pendiente: su texto y una opción por botón (las que no se pueden, deshabilitadas con el motivo).
+function showEvent(prefix = '') {
+  const ev = EVENTS[s.pendingEvent.id];
+  const blocked = ev.choices.map((c) => [c, choiceBlock(s, c)]).filter(([, b]) => b);
+  modal(ev.good ? 'Encuentro' : '⚠ Peligro',
+    `${prefix}<p class="${ev.good ? 'text-sky-300' : 'text-red-400'}">${esc(ev.text)}</p>${blocked.map(([c, b]) => `<p class="text-neutral-500 text-xs">${esc(c.label)}: ${esc(b)}.</p>`).join('')}`,
+    ev.choices.map((c, i) => ['choose', esc(c.label), `data-i="${i}" ${choiceBlock(s, c) ? 'disabled' : ''}`]));
+}
+
+// Resultado de una búsqueda (edificio o entorno). Si salió un evento con decisión, se muestra junto con el botín.
 function showSearch(r) {
   const items = r.found?.map((f) => `<li>+ ${esc(ITEMS[f.itemId].name)} ×${f.qty}</li>`).join('');
-  modal(r.ok ? 'Saqueo' : 'No es posible', `<ul>${items || `<li>${esc(r.msg)}</li>`}</ul>${r.dark ? '<p class="text-neutral-500 text-xs">Buscaste a oscuras: sin luz, de noche encuentras la mitad.</p>' : ''}${r.incident ? `<p class="text-red-400">⚠ ${esc(r.incident)}</p>` : ''}`);
+  const ev = r.event && !r.event.pending ? EVENTS[r.event.id] : null;
+  const body = `<ul>${items || `<li>${esc(r.msg)}</li>`}</ul>${r.dark ? '<p class="text-neutral-500 text-xs">Buscaste a oscuras: sin luz, de noche encuentras la mitad.</p>' : ''}${ev ? `<p class="${ev.good ? 'text-sky-300' : 'text-red-400'}">${ev.good ? '' : '⚠ '}${esc(r.event.text)}</p>` : ''}`;
+  if (r.event?.pending) return showEvent(`${body}<hr class="border-neutral-800 my-2">`);
+  modal(r.ok ? 'Saqueo' : 'No es posible', body);
 }
 
 // ---------- Acciones ----------
@@ -392,7 +412,8 @@ const ACTIONS = {
       modal('Objetivo alcanzado: Durango',
         `<p>Llegaste a Durango tras <b>${s.world.day}</b> días.</p><p>Radiación actual: <b>${Math.round(s.player.stats.radiacion)}</b> · Salud: <b>${Math.round(s.player.stats.salud)}</b></p><p class="text-neutral-400 text-xs">Puedes seguir explorando con esta partida.</p>`,
         [['close', 'Seguir explorando'], ['new-confirmed', 'Reiniciar']]);
-    } else if (r.ok) modal(r.msg, `<p>${r.hours.toFixed(1)} h de viaje.${r.incidents ? ` <span class="text-red-400">${r.incidents} incidente(s).</span>` : ''}</p><p class="text-neutral-400">Revisa la bitácora.</p>`);
+    } else if (r.interrupted) showEvent(`<p class="text-neutral-400 text-xs">${r.hours.toFixed(1)} h de camino. Te detienes.</p>`);
+    else if (r.ok) modal(r.msg, `<p>${r.hours.toFixed(1)} h de viaje.${r.incidents ? ` <span class="text-red-400">${r.incidents} incidente(s).</span>` : ''}</p><p class="text-neutral-400">Revisa la bitácora.</p>`);
     else if (!isDead(s)) modal('No es posible', `<p>${esc(r.msg)}</p>`);
   },
   drop: (el) => {
@@ -409,6 +430,13 @@ const ACTIONS = {
   rest1: () => rest(s, 1),
   rest8: () => rest(s, 8),
   use: (el) => useItem(s, +el.dataset.i),
+  choose: (el) => {
+    const r = resolveEvent(s, +el.dataset.i);
+    if (!r.ok) return;
+    // Viaje interrumpido: ofrecer seguir (pasa por la confirmación con estimación).
+    const d = r.dest && !isDead(s) && resolveDest(r.dest);
+    modal('Decisión', `<p>${esc(r.msg)}</p>`, d ? [['close', 'Quedarme aquí'], ['travel', `Seguir hacia ${esc(d.loc ? d.name : 'el destino')}`, `data-id="${destKey(r.dest)}"`]] : undefined);
+  },
   craft: (el) => { const r = craft(s, el.dataset.id); if (!r.ok && !isDead(s)) modal('No es posible', `<p>${esc(r.msg)}</p>`); },
   equip: (el) => toggleEquip(s, +el.dataset.i),
   export: () => {

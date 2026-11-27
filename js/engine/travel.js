@@ -1,5 +1,6 @@
 import { LOCATIONS } from '../data/locations.js';
-import { log, passTime, isNight, isDead, minorIncident, weatherMods, nearestLocation, currentLocation, inPlayArea, equippedEffect, radiationPerHour, fireHoursLeft, FRONT_STOP_LAT, FRONT_PER_DAY } from '../state.js';
+import { rollEvent } from './events.js';
+import { log, passTime, isNight, isDead, weatherMods, nearestLocation, currentLocation, inPlayArea, equippedEffect, radiationPerHour, fireHoursLeft, FRONT_STOP_LAT, FRONT_PER_DAY } from '../state.js';
 import { totalWeight, pesoMaxOf, useItem } from './inventory.js';
 
 const WALK_KMH = 4.5;
@@ -43,8 +44,13 @@ function desertShare(a, b, n = 10) {
   return k / n;
 }
 
-// Solo hay carretera entre dos nodos conectados.
-const isOffroad = (s, d) => !(currentLocation(s)?.connections.includes(d.loc?.id));
+// Hay carretera entre dos nodos conectados, y también desde un punto de esa carretera (p. ej. un viaje detenido por un evento).
+const onRoad = (pos, a, b) => haversineKm(pos, a.coords) + haversineKm(pos, b.coords) - haversineKm(a.coords, b.coords) < 1;
+function isOffroad(s, d) {
+  const here = currentLocation(s);
+  if (here) return !here.connections.includes(d.loc?.id);
+  return !d.loc?.connections.some((c) => onRoad(s.player.pos, LOCATIONS[c], d.loc));
+}
 
 // Multiplicadores por peso: { speed, cost, blocked }.
 export function loadFactor(s) {
@@ -121,6 +127,7 @@ function autoRation(s) {
 // Sin carretera directa es campo traviesa: más lento y más peligroso.
 export function travel(s, dest) {
   if (isDead(s)) return { ok: false, msg: 'Estás muerto.' };
+  if (s.pendingEvent) return { ok: false, msg: 'Primero decide qué hacer con el evento.' };
   const d = resolveDest(dest);
   if (!d) return { ok: false, msg: 'Ese punto está fuera de la zona jugable.' };
   const start = [...s.player.pos], end = d.coords;
@@ -164,7 +171,17 @@ export function travel(s, dest) {
     const wm = weatherMods(s.world);
     passTime(s, dt, { ...env, energia: energyPerHour });
     done += kmh * dt;
-    if (Math.random() < danger * 0.004 * dt * (night ? 1.25 : 1) * wm.incidentMult) { minorIncident(s); incidents++; }
+    if (Math.random() < danger * 0.004 * dt * (night ? 1.25 : 1) * wm.incidentMult) {
+      incidents++;
+      // Un evento con decisión detiene el viaje: quedas en campo abierto y puedes seguir después (a menos de 0.5 km de llegar, se resuelve al llegar).
+      if (rollEvent(s, 'ruta', dest).pending && total - done > 0.5) {
+        const t2 = Math.min(1, done / total);
+        s.player.pos = [start[0] + (end[0] - start[0]) * t2, start[1] + (end[1] - start[1]) * t2];
+        const hours = (s.world.day - startDay) * 24 + s.world.hour - startHour;
+        log(s, `Te detienes a ${Math.round(Math.max(0, total - done))} km de ${d.name}.`);
+        return { ok: true, interrupted: true, hours, incidents, msg: 'Te detienes en el camino.' };
+      }
+    }
   }
   if (isDead(s)) return { ok: false, msg: 'Moriste en el camino.' };
 

@@ -16,6 +16,7 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
   * `/js/data/items.js` — Catálogo de ítems (peso, categoría, apilado, efectos, durabilidad).
   * `/js/data/recipes.js` — Recetas de crafteo y requisitos (Fase 2).
   * `/js/engine/crafting.js` — Qué le falta a una receta (`missing`) y `craft` (Fase 2).
+  * `/js/data/events.js` y `/js/engine/events.js` — Eventos narrativos y su resolución (Fase 2).
   * `/js/engine/travel.js` — Distancia real (fórmula Haversine), consumo de recursos por bioma/transporte/peso, estimación de viaje, descanso y encuentros.
   * `/js/engine/inventory.js` — Peso total, `pesoMax` efectivo, usar/equipar/tirar ítems y saqueo de edificios.
   * `/js/engine/combat.js` — Combate táctico por turnos en cuadrícula 8x6 (Fase 3).
@@ -61,6 +62,7 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
       },
       "exploredBuildings": {},
       "reachedDurango": false,
+      "pendingEvent": null,
       "log": []
     }
 
@@ -127,18 +129,18 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
   * El viaje se resuelve hora a hora. Si la energía no alcanza para el siguiente tramo (una hora, o la fracción que falte para llegar), se **acampa 8 h** automáticamente hora a hora (como Dormir, aplicando auto-raciones cada hora). El bioma de cada hora es el del nodo más cercano a la posición en ese momento.
   * **Auto-raciones en ruta (y durante acampada):** como el jugador no puede abrir el inventario durante el viaje, bebe `agua_purificada` si `sed < 30` (`agua_sucia` si `sed < 20`), come si `hambre < 30` y usa venda/botiquín si sangra.
   * **Movimiento libre:** clic en cualquier punto del mapa dentro de la **zona jugable** (rectángulo punteado: lat `24.0–31.8`, lng `-106.7 – -103.0`). Es una caja aproximada de Chihuahua y Durango, sin mar. Su esquina noreste, al este del río Bravo, cae en Texas, dentro de la zona irradiada. Un contorno exacto requiere datos de frontera y costa. El destino puede ser un nodo o un punto suelto; un clic a menos de `5 km` de un nodo cuenta como ir al nodo. Antes de salir, un modal muestra la estimación y los riesgos.
-  * **Campo traviesa:** todo viaje que no sea entre dos nodos conectados por carretera (`connections`) va en línea recta con velocidad `× 0.7` y riesgo de incidente `× 1.5`.
+  * **Campo traviesa:** todo viaje que no sea entre dos nodos conectados por carretera (`connections`) va en línea recta con velocidad `× 0.7` y riesgo de incidente `× 1.5`. Desde campo abierto, si estás sobre una carretera (a menos de `1 km` de desvío del tramo) y vas a uno de sus extremos, sigue contando como carretera: así un viaje detenido por un evento no se vuelve campo traviesa.
   * **Terreno de un punto suelto:** bioma, `baseRadiation` y `danger` del nodo más cercano. En viaje, la radiación base se interpola entre el terreno de origen y el de destino.
   * **Estimación de sed:** se muestrean 10 puntos de la línea del viaje. La sed usa la fracción del trayecto en desierto (`× 1.5` solo en esa parte), y la UI la muestra como "ruta N% desierto" junto al bioma del destino.
   * **Vista previa:** mientras el modal de viaje está abierto, el mapa dibuja una línea punteada y un círculo hacia el destino. Un clic a menos de `0.5 km` de tu posición no abre el modal.
   * **Campo abierto:** se puede descansar y dormir. No hay edificios, pero existe **"Registrar entorno"** (`0.5 h`, `-5 energía`). Se limita por celda de `0.05°`, con el progreso en `exploredBuildings` bajo la clave `wild:<lat>,<lng>` hasta `100%`. La probabilidad base es baja (`35%`; la luz y la noche la afectan igual que en edificios), solo da `agua_sucia`, `lata_frijoles`, `chatarra` o `lena` (`WILD_POOL`), y el riesgo de incidente es el del nodo más cercano. El panel muestra los 2 nodos más cercanos para volver. Si mueres en el camino, quedas donde caíste.
   * **Estimación de radiación:** se muestrean 12 puntos de la línea del viaje, interpolando latitud y `baseRadiation`; el frente avanza de forma continua según la duración estimada. La UI muestra `rad +N` en cada ruta y avisa en rojo si la ruta entra en la zona al norte del frente (`×3`) o si se llegaría con `radiacion > 50`.
   * **Confirmación de viaje:** tanto el botón Viajar del panel como el clic en el mapa abren el mismo modal, con vista previa, estimación y avisos.
-  * Probabilidad de incidente en viaje: `danger_promedio × 0.4%` por hora caminada (`× 1.5` a campo traviesa) (× `1.25` de noche, × modificador de clima).
+  * Probabilidad de incidente en viaje: `danger_promedio × 0.4%` por hora caminada (`× 1.5` a campo traviesa) (× `1.25` de noche, × modificador de clima). Cada incidente es un **evento narrativo de ruta** (ver Eventos).
   * **Estimación en UI:** cada ruta muestra km, horas aproximadas (considerando clima y penalización nocturna promedio), campamentos y el agua/comida a llevar para no caer en `deshidratacion`/`inanicion` (en rojo si no alcanza).
 * **Saqueo de edificios y encuentros menores:**
   * Buscar en un edificio consume `30 minutos` (`0.5 h`), `-5 energia` y avanza el progreso de exploración del edificio (`0%` a `100%`) hasta marcarlo como agotado en `exploredBuildings`.
-  * Según `danger` del nodo, existe probabilidad de incidente menor (`danger × 3%` por búsqueda, `× 1.5` en edificios `militar` y `× 1.25` en `hospital`, según `BUILDING_DANGER`): rasguño (`-5` a `-10 salud`, 50%), `sangrado` (25%), o encuentro hostil (25%) del que se huye (`-12 salud`, `-10 energia`). Si el jugador tiene equipada `pistola_9mm` y tiene `municion_9mm` en el inventario, dispara `1–3` balas y ahuyenta el encuentro sin daño (regla puente hasta el combate de Fase 3).
+  * Según `danger` del nodo, existe probabilidad de incidente (`danger × 3%` por búsqueda, `× 1.5` en edificios `militar` y `× 1.25` en `hospital`, según `BUILDING_DANGER`). Cada incidente es un **evento narrativo de saqueo** (ver Eventos).
   * **Probabilidad de encontrar algo:** `(75% + searchBonus)` × `(1 − progreso/150)`; con linterna equipada, `85%`. Si se encuentra algo, hay un `(35% + extraFindBonus)` de un segundo ítem; con linterna equipada, `45%`. **De noche sin luz equipada** se busca a oscuras: la probabilidad se reduce a la mitad.
   * **Tirar equipo:** tirar un ítem no apilable o equipado pide confirmación.
   * **UI:** en nodos con 7 o más edificios, la lista se agrupa por tipo en grupos plegables (`<details>`), con su cantidad, los agotados y el aviso de peligro extra. Los grupos abiertos se recuerdan durante la sesión.
@@ -159,8 +161,29 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
 | Filtrar agua | `0.25 h` | 1 `agua_sucia`; 🔧 `filtro_casero` (−25: 4 usos) | 1 `agua_purificada` |
 | Hacer vendas | `0.25 h` | `tela_limpia`, `cinta_adhesiva` | 2 `venda` |
 
-  * **Fogata (`world.fire`):** `{ pos, until }` o `null`. Es un estado del lugar: vale solo en la posición exacta donde se encendió (el jugador solo se mueve viajando) hasta `until` (horas absolutas: `(day − 1) × 24 + hour`). Encender otra la reemplaza. Las partidas anteriores a 0.2.0 la migran a `null` (y completan `durability: 100` en el inventario).
-  * **Balance medido (bot, 200 partidas):** antes de la Fase 2 ~92% llegaba a Durango; bajar la linterna a 85%/45% casi no cambia nada (~92%); con crafteo, ~96%. El ajuste de dificultad queda para después de los eventos narrativos.
+  * **Fogata (`world.fire`):** `{ pos, until }` o `null`. Es un estado del lugar: vale solo en la posición exacta donde se encendió (el jugador solo se mueve viajando) hasta `until` (horas absolutas: `(day − 1) × 24 + hour`). Encender otra la reemplaza. Las partidas anteriores a 0.2.0 la migran a `null` (y completan `durability: 100` en el inventario y `pendingEvent: null`).
+  * **Balance medido (bot, 200 partidas):** antes de la Fase 2 ~92% llegaba a Durango; bajar la linterna a 85%/45% casi no cambia nada (~92%); con crafteo, ~96%; con eventos (el bot elige la primera opción posible), ~95%. El ajuste de dificultad está pendiente.
+
+* **Eventos narrativos (Fase 2, `data/events.js` + `engine/events.js`):** reemplazan al incidente menor de la Fase 1 (`minorIncident` ya no existe). Al haber incidente se sortea un evento del contexto (`saqueo` o `ruta`) por `weight`; `unless` evita repetir un estado que ya tienes (no sale "sangrado" si ya sangras).
+  * **Simples** (`fx`): se aplican al momento y van a la bitácora (con `⚠` salvo los `good`).
+  * **Con decisión** (`choices`): quedan en `GameState.pendingEvent = { id, dest }` hasta elegir. La UI muestra un modal que no se cierra con Escape (si el navegador lo cierra igual, se reabre; también al recargar). Mientras haya uno pendiente, `travel` y la búsqueda se rechazan.
+  * **En ruta, un evento con decisión detiene el viaje:** quedas en campo abierto donde ocurrió (salvo que falten menos de `0.5 km`: entonces llegas y decides ahí). `dest` guarda el destino y, tras decidir, el modal ofrece "Seguir hacia …" (pasa por la confirmación de viaje con su estimación).
+  * **Efectos (`fx`):** stats (número o rango `[min, max]`), `cond`, `items` (`±n`), `ammo` (balas `[min, max]` del arma equipada), `lose: [categoría, n]`, `hours` (pasa el tiempo). Los requisitos de una opción salen de sus efectos: `ammo` pide arma de fuego con balas, `items` negativos piden tenerlos y `lose` pide algo de esa categoría. La última opción de cada evento no pide nada.
+  * La regla puente del arma (ahuyentar sin daño) es ahora la opción **Disparar** de las emboscadas y de los saqueadores.
+
+| Contexto | Evento (peso) | Tipo | Efecto / opciones |
+|---|---|---|---|
+| saqueo | corte (5) | simple | `-5` a `-10 salud` |
+| saqueo | vidrio (2) | simple | `sangrado` |
+| saqueo | derrumbe (1) | simple | `-8 salud`, `-10 energía` |
+| saqueo | escondite (1) | simple, bueno | `+1 racion_seca`, `+1 agua_purificada` |
+| saqueo | saqueadores (3) | decisión | Disparar (`1–3` balas) · Entregar provisiones (hasta 2 consumibles) · Huir (`-12 salud`, `-10 energía`) |
+| saqueo | perro (2) | decisión | Darle una lata (`-1 lata_frijoles`) · Ahuyentarlo (`-3` a `-8 salud`) |
+| ruta | tropiezo (4) | simple | `-4` a `-8 salud` |
+| ruta | alambre (2) | simple | `sangrado` |
+| ruta | emboscada (3) | decisión | Disparar (`1–3` balas) · Rodearlos (`2 h`, `-8 energía`) · Correr (`-12 salud`, `-10 energía`) |
+| ruta | viajero (2) | decisión, bueno | Darle agua (`-1 agua_purificada`, `+1 venda`) · Seguir |
+| ruta | auto (1) | decisión, bueno | Registrarlo (`0.5 h`, `-5 energía`, `+1 gasolina`, `+1 cinta_adhesiva`) · Seguir |
 
 ## 5. Progresión Geográfica de la Campaña (Norte → Sur)
 1. **Frontera Norte / Desierto (Chihuahua):** Radiación alta, calor/sed exigente, pueblos y puestos fronterizos.
