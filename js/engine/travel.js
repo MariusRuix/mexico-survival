@@ -1,5 +1,5 @@
 import { LOCATIONS } from '../data/locations.js';
-import { log, passTime, isNight, isDead, minorIncident, weatherMods, nearestLocation, currentLocation, inPlayArea, equippedEffect, radiationPerHour, FRONT_STOP_LAT, FRONT_PER_DAY } from '../state.js';
+import { log, passTime, isNight, isDead, minorIncident, weatherMods, nearestLocation, currentLocation, inPlayArea, equippedEffect, radiationPerHour, fireHoursLeft, FRONT_STOP_LAT, FRONT_PER_DAY } from '../state.js';
 import { totalWeight, pesoMaxOf, useItem } from './inventory.js';
 
 const WALK_KMH = 4.5;
@@ -8,6 +8,7 @@ const CAMP_HOURS = 8;
 const SLEEP_ENERGY = 12;
 const REST_ENERGY = 10;
 const SLEEP_REGEN = 1.5; // salud/h al dormir sin estados negativos
+const FIRE_REGEN = 1; // salud/h extra al descansar o dormir junto a una fogata
 const OFFROAD_SPEED = 0.7;  // campo traviesa: sin carretera entre los nodos
 const OFFROAD_DANGER = 1.5;
 export const GOAL_LOCATION = 'durango'; // objetivo de Fase 1
@@ -177,9 +178,11 @@ export function travel(s, dest) {
   return { ok: true, hours, incidents, victory, msg: `Llegas a ${d.name}.` };
 }
 
-// Descansar 1 h o dormir 8 h donde estés.
+// Descansar 1 h o dormir 8 h donde estés. Junto a una fogata se recupera algo de salud.
+// shortcut: el bonus de fogata se decide al empezar (dura 8 h, lo mismo que un sueño); si se necesita, partir por hora.
 export function rest(s, hours) {
   if (isDead(s)) return;
-  passTime(s, hours, hours >= 8 ? { energia: SLEEP_ENERGY, regen: SLEEP_REGEN } : { energia: REST_ENERGY });
-  if (!isDead(s)) log(s, hours >= 8 ? 'Duermes 8 horas.' : 'Descansas 1 hora.');
+  const fire = fireHoursLeft(s) > 0 ? FIRE_REGEN : 0;
+  passTime(s, hours, hours >= 8 ? { energia: SLEEP_ENERGY, regen: SLEEP_REGEN + fire } : { energia: REST_ENERGY, regen: fire });
+  if (!isDead(s)) log(s, `${hours >= 8 ? 'Duermes 8 horas' : 'Descansas 1 hora'}${fire ? ' junto a la fogata' : ''}.`);
 }

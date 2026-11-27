@@ -1,20 +1,20 @@
 // Pools de botín por tipo de edificio: [itemId, peso relativo, cantidad máxima].
 const POOLS = {
-  casa:       [['agua_purificada', 3, 2], ['agua_sucia', 3, 2], ['lata_frijoles', 3, 2], ['venda', 1, 1], ['cinta_adhesiva', 1, 1], ['linterna', 1, 1]],
-  tienda:     [['agua_purificada', 4, 3], ['lata_frijoles', 4, 3], ['racion_seca', 2, 2], ['cinta_adhesiva', 2, 1], ['linterna', 1, 1], ['mochila_ligera', 1, 1]],
-  farmacia:   [['venda', 4, 2], ['botiquin', 1, 1], ['pastillas_yodo', 3, 2], ['carbon_activado', 2, 2], ['agua_purificada', 2, 1]],
-  gasolinera: [['gasolina', 1, 2], ['agua_purificada', 3, 2], ['racion_seca', 3, 1], ['chatarra', 1, 1], ['cinta_adhesiva', 1, 1]],
-  taller:     [['chatarra', 2, 2], ['cinta_adhesiva', 2, 1], ['gasolina', 1, 1], ['linterna', 2, 1], ['mochila_ligera', 1, 1], ['agua_sucia', 2, 2]],
+  casa:       [['agua_purificada', 3, 2], ['agua_sucia', 3, 2], ['lata_frijoles', 3, 2], ['venda', 1, 1], ['cinta_adhesiva', 1, 1], ['linterna', 1, 1], ['lena', 2, 2], ['tela_limpia', 2, 2], ['encendedor', 1, 1]],
+  tienda:     [['agua_purificada', 4, 3], ['lata_frijoles', 4, 3], ['racion_seca', 2, 2], ['cinta_adhesiva', 2, 1], ['linterna', 1, 1], ['mochila_ligera', 1, 1], ['encendedor', 1, 1]],
+  farmacia:   [['venda', 4, 2], ['botiquin', 1, 1], ['pastillas_yodo', 3, 2], ['carbon_activado', 2, 2], ['agua_purificada', 2, 1], ['tela_limpia', 1, 2]],
+  gasolinera: [['gasolina', 1, 2], ['agua_purificada', 3, 2], ['racion_seca', 3, 1], ['chatarra', 1, 1], ['cinta_adhesiva', 1, 1], ['encendedor', 2, 1]],
+  taller:     [['chatarra', 2, 2], ['cinta_adhesiva', 2, 1], ['gasolina', 1, 1], ['linterna', 2, 1], ['mochila_ligera', 1, 1], ['agua_sucia', 2, 2], ['lena', 1, 2]],
   militar:    [['municion_9mm', 4, 8], ['pistola_9mm', 2, 1], ['racion_seca', 3, 2], ['botiquin', 1, 1], ['pastillas_yodo', 2, 2], ['mochila_ligera', 1, 1]],
   purificadora: [['agua_purificada', 6, 3], ['agua_sucia', 3, 3], ['carbon_activado', 1, 1]],
-  hospital:   [['botiquin', 2, 1], ['venda', 4, 3], ['pastillas_yodo', 3, 2], ['carbon_activado', 2, 2], ['agua_purificada', 2, 2]],
+  hospital:   [['botiquin', 2, 1], ['venda', 4, 3], ['pastillas_yodo', 3, 2], ['carbon_activado', 2, 2], ['agua_purificada', 2, 2], ['tela_limpia', 2, 2]],
 };
 
 // Peligro extra por tipo de edificio (multiplica el danger del nodo al saquear): botín valioso, más vigilado.
 export const BUILDING_DANGER = { militar: 1.5, hospital: 1.25 };
 
 // Botín de campo abierto ("Registrar entorno"): escaso y básico.
-export const WILD_POOL = [['agua_sucia', 3, 1], ['lata_frijoles', 2, 1], ['chatarra', 2, 1]];
+export const WILD_POOL = [['agua_sucia', 3, 1], ['lata_frijoles', 2, 1], ['chatarra', 2, 1], ['lena', 3, 2]];
 
 // ---------- Ciudades por tamaño ----------
 // Cuántos edificios de cada tipo tiene un nodo según su citySize.

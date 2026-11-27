@@ -1,8 +1,10 @@
 import { ITEMS } from './data/items.js';
+import { RECIPES } from './data/recipes.js';
 import { LOCATIONS, BUILDING_DANGER } from './data/locations.js';
-import { newGame, save, load, serialize, deserialize, clock, isDead, saludCap, radiationPerHour, weatherMods, STAT_KEYS, PLAY_AREA, currentLocation, nearestLocation, FRONT_STOP_LAT, weaponInfo } from './state.js';
+import { newGame, save, load, serialize, deserialize, clock, isDead, saludCap, radiationPerHour, weatherMods, STAT_KEYS, PLAY_AREA, currentLocation, nearestLocation, FRONT_STOP_LAT, weaponInfo, fireHoursLeft } from './state.js';
 import { travel, tripInfo, rest, resolveDest, haversineKm } from './engine/travel.js';
 import { searchBuilding, searchWild, wildKey, useItem, toggleEquip, dropItem, canEquip, totalWeight, pesoMaxOf } from './engine/inventory.js';
+import { craft, missing } from './engine/crafting.js';
 
 let s = load() || newGame();
 const $ = (id) => document.getElementById(id);
@@ -20,11 +22,12 @@ const BIOME_UI = { desierto: 'Desierto', semiarido: 'Semiárido', sierra: 'Sierr
 // ---------- Preferencias de layout ----------
 // Clave propia: no forma parte del GameState ni de los .json exportados.
 const UI_KEY = 'exodo_sur_ui';
+const TABS = ['lugar', 'inv', 'craft'];
 const ui = (() => {
   let p = {};
   try { p = JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch { /* prefs corruptas o sin storage: valores por defecto */ }
   // Sin preferencia guardada, en pantallas chicas la bitácora empieza minimizada.
-  return { logMin: typeof p.logMin === 'boolean' ? p.logMin : matchMedia('(max-width: 767px)').matches, panelOpen: p.panelOpen !== false, tab: p.tab === 'inv' ? 'inv' : 'lugar' };
+  return { logMin: typeof p.logMin === 'boolean' ? p.logMin : matchMedia('(max-width: 767px)').matches, panelOpen: p.panelOpen !== false, tab: TABS.includes(p.tab) ? p.tab : 'lugar' };
 })();
 const saveUi = () => { try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch { /* sin storage: solo esta sesión */ } };
 
@@ -190,7 +193,7 @@ function renderPanel() {
     const usable = ['consumable', 'medical'].includes(it.category);
     return `<li class="flex items-center gap-1">
       <span class="flex-1 ${equipped ? 'text-amber-400' : ''}">${esc(it.name)}${it.stackable ? ` ×${e.qty}` : ''}${equipped ? ' [E]' : ''}
-        <span class="text-neutral-500 text-[11px]">${(it.weight * e.qty).toFixed(1)} kg</span>
+        <span class="text-neutral-500 text-[11px]">${(it.weight * e.qty).toFixed(1)} kg${e.durability < 100 ? ` · ${e.durability}%` : ''}</span>
         ${effectsText(it.effects) ? `<span class="block text-[11px] text-sky-300/80">${esc(effectsText(it.effects))}</span>` : ''}</span>
       ${usable ? btn('use', 'Usar', `data-i="${i}" ${dead}`) : ''}
       ${canEquip(e.itemId) ? btn('equip', equipped ? 'Quitar' : 'Equipar', `data-i="${i}" ${dead}`) : ''}
@@ -203,6 +206,7 @@ function renderPanel() {
       <h2 class="text-amber-500 font-bold text-base">${loc ? esc(loc.name) : 'Campo abierto'}</h2>
       <p class="text-neutral-400 text-xs">${loc ? esc(loc.state) : `${Math.round(near(terrain.id))} km de ${esc(terrain.name)}`} · ${BIOME_UI[terrain.biome]} · peligro ${terrain.danger}/5</p>
       <p class="text-xs mt-1 ${rad > 0.5 ? 'text-red-400' : 'text-lime-400'}">Radiación aquí: ${rad >= 0 ? '+' : ''}${rad.toFixed(2)}/h</p>
+      ${fireLine()}
       <div class="flex gap-2 mt-2">${btn('rest1', 'Descansar 1 h', dead)}${btn('rest8', 'Dormir 8 h', dead)}</div>
     </section>
     <section><h3 class="text-xs uppercase tracking-wider text-neutral-500 mb-2">Edificios${loc ? ` <span class="normal-case tracking-normal">· ${CITY_UI[loc.citySize]} · ${loc.buildings.length}</span>` : ''}</h3><ul class="space-y-2">${buildings}</ul></section>
@@ -214,9 +218,35 @@ function renderPanel() {
       <div class="border-b border-neutral-800 mb-2">${renderSilhouette(s)}</div>
       <ul class="space-y-1">${inv}</ul>
     </section>`;
-  $('panel-body').innerHTML = ui.tab === 'inv' ? inventario : lugar;
+  $('panel-body').innerHTML = ui.tab === 'inv' ? inventario : ui.tab === 'craft' ? crafteo(dead) : lugar;
   $('tab-lugar').textContent = loc ? loc.name : 'Campo abierto';
   $('tab-inv').textContent = `Inventario · ${weight.toFixed(1)}/${max} kg`;
+}
+
+// Fogata en tu posición (se apaga sola; descansar junto a ella recupera salud).
+const fireLine = () => {
+  const h = fireHoursLeft(s);
+  return h ? `<p class="text-xs mt-1 text-orange-400">🔥 Fogata encendida: quedan ${h.toFixed(1)} h (descansar aquí recupera salud)</p>` : '';
+};
+
+// Pestaña Crafteo: cada receta con lo que pide (en rojo lo que falta), su tiempo y su resultado.
+function crafteo(dead) {
+  const have = (id) => count([id]);
+  const rows = Object.values(RECIPES).map((r) => {
+    const miss = missing(s, r.id);
+    const parts = [
+      ...Object.entries(r.needs).map(([id, n]) => `<span class="${have(id) < n ? 'text-red-400' : ''}">${esc(ITEMS[id].name)} ${have(id)}/${n}</span>`),
+      ...Object.keys(r.tools || {}).map((id) => `<span class="${have(id) ? '' : 'text-red-400'}">🔧 ${esc(ITEMS[id].name)}</span>`),
+      ...(r.needsFire ? [`<span class="${fireHoursLeft(s) ? '' : 'text-red-400'}">🔥 fogata</span>`] : []),
+    ];
+    const made = Object.entries(r.makes).map(([id, n]) => `${esc(ITEMS[id].name)} ×${n}`).join(', ') || `fogata ${r.fire} h`;
+    return `<li class="flex items-center gap-2">
+      <div class="flex-1 min-w-0"><div>${esc(r.name)} <span class="text-neutral-500 text-[11px]">${r.hours} h</span></div>
+        <div class="text-[11px] text-neutral-400">${parts.join(' · ')} → <span class="text-sky-300/80">${made}</span></div></div>
+      ${btn('craft', 'Craftear', `data-id="${r.id}" ${miss.length ? `disabled title="${esc(`Falta: ${miss.join(', ')}`)}"` : dead}`)}</li>`;
+  }).join('');
+  return `<section>${fireLine()}<ul class="space-y-3 mt-2">${rows}</ul>
+    <p class="text-[11px] text-neutral-500 mt-3">🔧 herramienta: se desgasta con el uso, no se consume. El tiempo corre al craftear.</p></section>`;
 }
 
 // Silueta SVG del equipo (función pura: solo arma un string, sin tocar el DOM).
@@ -294,10 +324,10 @@ function applyLayout() {
   $('panel-btn').textContent = ui.panelOpen ? 'Ocultar panel' : 'Mostrar panel';
   $('panel-btn').setAttribute('aria-expanded', ui.panelOpen);
   $('inv-btn').setAttribute('aria-expanded', ui.panelOpen && ui.tab === 'inv');
-  for (const tab of ['lugar', 'inv']) {
+  for (const tab of TABS) {
     const on = ui.tab === tab, el = $(`tab-${tab}`);
     el.setAttribute('aria-selected', on);
-    el.className = `flex-1 min-w-0 truncate px-3 py-2 border-b-2 ${on ? 'border-amber-500 text-amber-400' : 'border-transparent text-neutral-400 hover:text-neutral-200'}`;
+    el.className = `${tab === 'craft' ? 'shrink-0' : 'flex-1 min-w-0'} truncate px-3 py-2 border-b-2 ${on ? 'border-amber-500 text-amber-400' : 'border-transparent text-neutral-400 hover:text-neutral-200'}`;
   }
   $('log').classList.toggle('hidden', ui.logMin);
   $('log-last').classList.toggle('hidden', !ui.logMin);
@@ -379,6 +409,7 @@ const ACTIONS = {
   rest1: () => rest(s, 1),
   rest8: () => rest(s, 8),
   use: (el) => useItem(s, +el.dataset.i),
+  craft: (el) => { const r = craft(s, el.dataset.id); if (!r.ok && !isDead(s)) modal('No es posible', `<p>${esc(r.msg)}</p>`); },
   equip: (el) => toggleEquip(s, +el.dataset.i),
   export: () => {
     const a = document.createElement('a');
@@ -394,7 +425,7 @@ const ACTIONS = {
   // Layout (solo preferencias visuales)
   'toggle-log': () => { ui.logMin = !ui.logMin; saveUi(); },
   'toggle-panel': () => { ui.panelOpen = !ui.panelOpen; saveUi(); },
-  tab: (el) => { ui.tab = el.dataset.tab === 'inv' ? 'inv' : 'lugar'; ui.panelOpen = true; saveUi(); },
+  tab: (el) => { ui.tab = TABS.includes(el.dataset.tab) ? el.dataset.tab : 'lugar'; ui.panelOpen = true; saveUi(); },
   'open-inv': () => {
     if (ui.panelOpen && ui.tab === 'inv') ui.panelOpen = false;
     else Object.assign(ui, { panelOpen: true, tab: 'inv' });

@@ -48,8 +48,8 @@ export const weatherMods = (w) => WEATHER_MODS[w?.weather] || WEATHER_MODS.despe
 
 export function newGame() {
   const s = {
-    version: '0.1.5',
-    world: { day: 1, hour: 8, weather: 'despejado', radiationFrontLat: 32.2 },
+    version: '0.2.0',
+    world: { day: 1, hour: 8, weather: 'despejado', radiationFrontLat: 32.2, fire: null }, // fire: { pos, until } (fogata)
     player: {
       currentLocationId: 'juarez', // null cuando está en campo abierto
       pos: [...LOCATIONS.juarez.coords],
@@ -90,6 +90,12 @@ export function log(s, msg) {
 // ---------- Utilidades de stats ----------
 export const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
 export const isNight = (w) => w.hour >= 20 || w.hour < 6;
+export const absHours = (w) => (w.day - 1) * 24 + w.hour; // horas desde el inicio de la partida
+// Horas que le quedan a la fogata en tu posición exacta (el jugador solo se mueve viajando); 0 si no hay.
+export function fireHoursLeft(s) {
+  const f = s.world.fire, p = s.player.pos;
+  return f && f.pos[0] === p[0] && f.pos[1] === p[1] ? Math.max(0, f.until - absHours(s.world)) : 0;
+}
 export const isDead = (s) => s.player.stats.salud <= 0;
 export const saludCap = (s) => (s.player.stats.radiacion > 80 ? 40 : s.player.stats.radiacion > 50 ? 70 : 100);
 const has = (s, c) => s.player.conditions.includes(c);
@@ -247,6 +253,9 @@ export function migrate(s) {
   if (p.equipped && !('light' in p.equipped)) {
     p.equipped.light = p.inventory?.find((i) => equipSlot(i?.itemId) === 'light')?.itemId ?? null;
   }
+  // < 0.2.0: sin fogata; la durabilidad ahora se usa (herramientas de crafteo).
+  if (s.world && !('fire' in s.world)) s.world.fire = null;
+  if (Array.isArray(p.inventory)) for (const i of p.inventory) if (i && !Number.isFinite(i.durability)) i.durability = 100;
   return s;
 }
 
@@ -258,12 +267,13 @@ export function deserialize(text) {
   const ok = typeof s?.version === 'string'
     && [w?.day, w?.hour, w?.radiationFrontLat].every(Number.isFinite)
     && typeof w?.weather === 'string'
+    && (w.fire === null || (Array.isArray(w.fire?.pos) && w.fire.pos.length === 2 && w.fire.pos.every(Number.isFinite) && Number.isFinite(w.fire.until)))
     && (p?.currentLocationId === null || LOCATIONS[p?.currentLocationId])
     && Array.isArray(p?.pos) && p.pos.length === 2 && p.pos.every(Number.isFinite) && inPlayArea(p.pos)
     && STAT_KEYS.every((k) => Number.isFinite(p?.stats?.[k]))
     && Number.isFinite(p?.pesoMax)
     && Array.isArray(p?.conditions) && p.conditions.every((c) => typeof c === 'string')
-    && Array.isArray(p?.inventory) && p.inventory.every((i) => ITEMS[i?.itemId] && Number.isInteger(i.qty) && i.qty > 0)
+    && Array.isArray(p?.inventory) && p.inventory.every((i) => ITEMS[i?.itemId] && Number.isInteger(i.qty) && i.qty > 0 && Number.isFinite(i.durability))
     && p?.equipped && EQUIP_SLOTS.every((k) => p.equipped[k] === null || ITEMS[p.equipped[k]])
     && s.exploredBuildings && typeof s.exploredBuildings === 'object'
     && Array.isArray(s.log) && s.log.every((l) => typeof l === 'string');

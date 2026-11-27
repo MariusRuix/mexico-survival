@@ -4,14 +4,17 @@ import { newGame, serialize, deserialize, isDead, passTime, minorIncident, inPla
 import { LOCATIONS, CITY_TEMPLATES, LEGACY_BUILDING_IDS, genBuildings } from '../js/data/locations.js';
 import { ITEMS } from '../js/data/items.js';
 import { haversineKm, travel, rest, tripInfo, routeRadiation } from '../js/engine/travel.js';
-import { searchBuilding, searchWild, wildKey, useItem, addItem, dropItem, totalWeight, pesoMaxOf, toggleEquip, canEquip } from '../js/engine/inventory.js';
+import { RECIPES } from '../js/data/recipes.js';
+import { craft, missing } from '../js/engine/crafting.js';
+import { searchBuilding, searchWild, wildKey, useItem, addItem, hasItem, dropItem, totalWeight, pesoMaxOf, toggleEquip, canEquip } from '../js/engine/inventory.js';
 
 // Datos coherentes
 for (const l of Object.values(LOCATIONS)) {
   l.connections.forEach((c) => assert.ok(LOCATIONS[c]?.connections.includes(l.id), `ruta ${l.id}-${c}`));
   l.buildings.forEach((b) => b.lootPool.forEach(([id]) => assert.ok(ITEMS[id], id)));
 }
-assert.equal(Object.keys(ITEMS).length, 15);
+assert.equal(Object.keys(ITEMS).length, 19);
+for (const r of Object.values(RECIPES)) for (const part of [r.needs, r.tools || {}, r.makes]) for (const id in part) assert.ok(ITEMS[id], `${r.id}: ${id}`);
 assert.ok(Math.abs(haversineKm(LOCATIONS.juarez.coords, LOCATIONS.villa_ahumada.coords) - 120) < 5);
 
 // Reglas
@@ -46,8 +49,8 @@ const findRate = (withLight, hour) => {
   return ok / 2000;
 };
 const dia = findRate(false, 10), luz = findRate(true, 10), noche = findRate(false, 22), nocheLuz = findRate(true, 22);
-assert.ok(Math.abs(dia - 0.75) < 0.04 && Math.abs(luz - 0.9) < 0.04, `${dia} ${luz}`);
-assert.ok(Math.abs(noche - 0.375) < 0.04 && Math.abs(nocheLuz - 0.9) < 0.04, `${noche} ${nocheLuz}`);
+assert.ok(Math.abs(dia - 0.75) < 0.04 && Math.abs(luz - 0.85) < 0.04, `${dia} ${luz}`);
+assert.ok(Math.abs(noche - 0.375) < 0.04 && Math.abs(nocheLuz - 0.85) < 0.04, `${noche} ${nocheLuz}`);
 
 // Mochila amplía peso
 s = newGame(); addItem(s, 'mochila_ligera');
@@ -191,7 +194,7 @@ assert.ok(withRandom(0.5, () => searchWild(s)).ok); // otra celda sí se puede
 // Helpers genéricos por effects (sin ids en el motor)
 s = newGame();
 assert.equal(equippedEffect(s, 'nightSpeed'), 0.85);
-assert.equal(equippedEffect(s, 'searchBonus'), 0.15);
+assert.equal(equippedEffect(s, 'searchBonus'), 0.1);
 // La linterna solo cuenta equipada, y va al slot 'light' (no al de mochila)
 const iLinterna = () => s.player.inventory.findIndex((i) => i.itemId === 'linterna');
 toggleEquip(s, iLinterna());
@@ -220,6 +223,48 @@ s = deserialize(JSON.stringify(viejo)); s.world.hour = 23.9;
 passTime(s, 0.2, { lat: 20, baseRadiation: 0 });
 assert.equal(s.world.day, 2); assert.equal(s.world.radiationFrontLat, 28.5);
 
+// ---------- Fase 2: crafteo ----------
+const qty = (g, id) => g.player.inventory.reduce((n, e) => n + (e.itemId === id ? e.qty : 0), 0);
+// Vendas: consume ingredientes, entrega el resultado y pasa el tiempo
+s = newGame(); addItem(s, 'tela_limpia', 1); addItem(s, 'cinta_adhesiva', 1);
+assert.ok(craft(s, 'vendas').ok);
+assert.deepEqual([qty(s, 'tela_limpia'), qty(s, 'cinta_adhesiva'), qty(s, 'venda'), s.world.hour], [0, 0, 3, 8.25]);
+assert.equal(craft(s, 'vendas').ok, false); // ya no alcanza
+assert.deepEqual(missing(s, 'vendas'), ['Tela limpia 0/1', 'Cinta adhesiva 0/1']);
+// Fogata: estado del lugar; hervir agua solo junto a ella
+s = newGame(); addItem(s, 'agua_sucia', 3); addItem(s, 'lena', 2); addItem(s, 'encendedor');
+assert.equal(craft(s, 'hervir_agua').ok, false);
+assert.ok(craft(s, 'fogata').ok);
+assert.equal(qty(s, 'lena'), 0);
+assert.equal(s.player.inventory.find((i) => i.itemId === 'encendedor').durability, 90); // herramienta: se desgasta, no se consume
+assert.ok(craft(s, 'hervir_agua').ok);
+assert.deepEqual([qty(s, 'agua_sucia'), qty(s, 'agua_purificada')], [2, 3]);
+const fogataPos = s.player.pos; s.player.pos = [31.5, -106.4];
+assert.equal(craft(s, 'hervir_agua').ok, false); // en otro lugar no hay fogata
+s.player.pos = fogataPos; passTime(s, 8);
+assert.equal(craft(s, 'hervir_agua').ok, false); // se apagó (8 h)
+// Dormir junto a la fogata recupera más salud
+const sleepGain = (fire) => {
+  const g = newGame(); g.player.stats.salud = 50; addItem(g, 'lena', 2); addItem(g, 'encendedor');
+  if (fire) craft(g, 'fogata'); else passTime(g, 0.5);
+  g.player.stats.hambre = g.player.stats.sed = 100; rest(g, 8); return g.player.stats.salud;
+};
+assert.equal(sleepGain(true) - sleepGain(false), 8);
+// Filtro casero: 4 usos y se agota
+s = newGame(); addItem(s, 'tela_limpia'); addItem(s, 'carbon_activado'); addItem(s, 'chatarra'); addItem(s, 'agua_sucia', 5);
+assert.ok(craft(s, 'filtro_casero').ok);
+for (let k = 0; k < 4; k++) assert.ok(craft(s, 'filtrar_agua').ok);
+assert.equal(qty(s, 'filtro_casero'), 0);
+assert.equal(craft(s, 'filtrar_agua').ok, false);
+// Guardado: la fogata sobrevive; partidas viejas sin fogata ni durabilidad se migran
+s = newGame(); addItem(s, 'lena', 2); addItem(s, 'encendedor'); craft(s, 'fogata');
+assert.deepEqual(deserialize(serialize(s)), s);
+const sinFogata = JSON.parse(serialize(newGame())); delete sinFogata.world.fire; delete sinFogata.player.inventory[0].durability;
+const migrada = deserialize(JSON.stringify(sinFogata));
+assert.equal(migrada.world.fire, null); assert.equal(migrada.player.inventory[0].durability, 100);
+const malaFogata = JSON.parse(serialize(newGame())); malaFogata.world.fire = { pos: 'x' };
+assert.equal(deserialize(JSON.stringify(malaFogata)), null);
+
 // Partida simulada con un jugador "sensato"
 const runs = 200; let wins = 0, days = 0;
 for (let r = 0; r < runs; r++) {
@@ -233,9 +278,17 @@ for (let r = 0; r < runs; r++) {
       }
     }
   };
+  // Crafteo: vendas, filtro, y fogata para hervir el agua sucia que lleve.
+  const autoCraft = () => {
+    while (craft(s, 'vendas').ok);
+    if (!hasItem(s, 'filtro_casero')) craft(s, 'filtro_casero');
+    while (craft(s, 'filtrar_agua').ok);
+    if (qty(s, 'agua_sucia') >= 2 && missing(s, 'hervir_agua').length) craft(s, 'fogata');
+    while (craft(s, 'hervir_agua').ok);
+  };
   const eat = () => {
     if (isDead(s)) return;
-    gearUp();
+    gearUp(); autoCraft();
     for (const [stat, ids, lim] of [['sed', ['agua_purificada', 'agua_sucia'], 50], ['hambre', ['racion_seca', 'lata_frijoles'], 50], ['radiacion', ['pastillas_yodo', 'carbon_activado'], 40]]) {
       for (const id of ids) {
         while (!isDead(s) && (stat === 'radiacion' ? s.player.stats[stat] > lim : s.player.stats[stat] < lim)) {

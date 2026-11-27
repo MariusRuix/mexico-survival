@@ -32,6 +32,27 @@ function removeOne(s, idx) {
   for (const k in eq) if (eq[k] === entry.itemId && !hasItem(s, entry.itemId)) eq[k] = null;
 }
 
+// Quita qty unidades de un ítem (de cualquier entrada). El llamador verifica que alcancen.
+export function removeItem(s, itemId, qty = 1) {
+  for (let n = 0; n < qty; n++) {
+    const idx = s.player.inventory.findIndex((i) => i.itemId === itemId);
+    if (idx < 0) return;
+    removeOne(s, idx);
+  }
+}
+
+// Desgasta una herramienta; al llegar a 0 se pierde esa unidad (en una pila, la siguiente empieza en 100).
+export function wearItem(s, itemId, wear) {
+  const idx = s.player.inventory.findIndex((i) => i.itemId === itemId);
+  const entry = s.player.inventory[idx];
+  if (!entry || !wear) return false;
+  entry.durability -= wear;
+  if (entry.durability > 0) return false;
+  entry.durability += 100;
+  removeOne(s, idx);
+  return true;
+}
+
 export function useItem(s, idx) {
   const entry = s.player.inventory[idx];
   if (!entry || isDead(s)) return; // los muertos no se curan

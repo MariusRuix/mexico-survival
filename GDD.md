@@ -1,4 +1,4 @@
-# GDD: Éxodo Sur — Supervivencia Táctica en México (MVP v0.1.5)
+# GDD: Éxodo Sur — Supervivencia Táctica en México (v0.2.0 — Fase 2 en curso)
 
 ## 1. Premisa y Bucle Principal (Core Loop)
 Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación extrema avanza desde la frontera norte hacia el sur. El jugador comienza cerca de la frontera norte y debe sobrevivir viajando hacia el sur de México, administrando recursos escasos, transporte y combates tácticos por turnos.
@@ -9,12 +9,13 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
 * **Mapa:** Leaflet.js (tiles oscuros: CARTO Dark Matter si se configura `CARTO_KEY` en `ui.js` —la key es gratis desde 2026—; si no, OpenStreetMap con filtro CSS oscuro) centrado en México con marcadores de nodos, líneas de ruta y una capa visual de radiación en el norte.
 * **Persistencia:** Objeto global `GameState` serializable en JSON guardado en `localStorage` + botones para Exportar e Importar partida en `.json`.
 * **Estructura de carpetas:**
-  * `/index.html` — Interfaz oscura postapocalíptica. El mapa es el protagonista. Arriba va la barra de estado: reloj, frente, stats vitales y los botones `Inventario (peso/pesoMax)`, `Ocultar/Mostrar panel`, Exportar, Importar y Nueva. Debajo del mapa va la **bitácora minimizable** (minimizada muestra solo una barra con el último evento). El **panel lateral** se puede ocultar y tiene pestañas `Lugar | Inventario`; la pestaña de inventario muestra peso, sobrecarga, el arma con sus balas, si llevas luz y un resumen de los `effects` de cada ítem (ej. `+30 sed`, `cura sangrado`). El clima muestra sus modificadores activos (ej. `Calor extremo (sed ×1.25)`). Un botón `⌖ Centrar` sobre el mapa vuelve a tu posición. Desde `md` el panel va a la derecha; en pantallas chicas va debajo del mapa y la bitácora empieza minimizada. Los modales de saqueo y viaje van aparte.
+  * `/index.html` — Interfaz oscura postapocalíptica. El mapa es el protagonista. Arriba va la barra de estado: reloj, frente, stats vitales y los botones `Inventario (peso/pesoMax)`, `Ocultar/Mostrar panel`, Exportar, Importar y Nueva. Debajo del mapa va la **bitácora minimizable** (minimizada muestra solo una barra con el último evento). El **panel lateral** se puede ocultar y tiene pestañas `Lugar | Inventario | Crafteo`; la pestaña de inventario muestra peso, sobrecarga, el arma con sus balas, si llevas luz y un resumen de los `effects` de cada ítem (ej. `+30 sed`, `cura sangrado`). El clima muestra sus modificadores activos (ej. `Calor extremo (sed ×1.25)`). Un botón `⌖ Centrar` sobre el mapa vuelve a tu posición. Desde `md` el panel va a la derecha; en pantallas chicas va debajo del mapa y la bitácora empieza minimizada. Los modales de saqueo y viaje van aparte.
   * **Preferencias de layout:** se guardan en `localStorage` bajo `exodo_sur_ui` (`logMin`, `panelOpen`, `tab`), separadas del `GameState` y de los `.json` exportados. Un `ResizeObserver` sobre `#map` llama a `map.invalidateSize()` cada vez que cambia su tamaño.
   * `/js/state.js` — Estado del jugador, reloj del mundo (`day`, `hour`), clima (`weather`), frente de radiación (`radiationFrontLat`), estados negativos y funciones de guardado/carga.
   * `/js/data/locations.js` — Coordenadas reales (`lat`, `lng`), bioma, radiación base, conexiones de ruta, tamaño de ciudad (`citySize`) y edificios saqueables generados por plantilla (`genBuildings`).
   * `/js/data/items.js` — Catálogo de ítems (peso, categoría, apilado, efectos, durabilidad).
   * `/js/data/recipes.js` — Recetas de crafteo y requisitos (Fase 2).
+  * `/js/engine/crafting.js` — Qué le falta a una receta (`missing`) y `craft` (Fase 2).
   * `/js/engine/travel.js` — Distancia real (fórmula Haversine), consumo de recursos por bioma/transporte/peso, estimación de viaje, descanso y encuentros.
   * `/js/engine/inventory.js` — Peso total, `pesoMax` efectivo, usar/equipar/tirar ítems y saqueo de edificios.
   * `/js/engine/combat.js` — Combate táctico por turnos en cuadrícula 8x6 (Fase 3).
@@ -25,12 +26,13 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
 * **Esquema de `GameState`:**
 
     {
-      "version": "0.1.5",
+      "version": "0.2.0",
       "world": {
         "day": 1,
         "hour": 8,
         "weather": "despejado",
-        "radiationFrontLat": 32.2
+        "radiationFrontLat": 32.2,
+        "fire": null
       },
       "player": {
         "currentLocationId": "juarez",
@@ -63,7 +65,7 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
     }
 
 * **Esquema de `Item`:** Cada ítem debe incluir `id`, `name`, `category` (`consumable`, `medical`, `material`, `weapon`, `ammo`, `gear`, `fuel`), `weight` (kg), `stackable` (boolean) y `effects` (objeto con cambios en `salud`, `energia`, `hambre`, `sed`, `radiacion`, `cures`, `pesoMaxBonus`, `nightSpeed` o `damage`/`ammo`).
-* **Catálogo base (15 ítems):**
+* **Catálogo (19 ítems: 15 base + 4 de crafteo):**
   * `agua_purificada` (`consumable`, `0.5 kg`): `+30 sed`
   * `agua_sucia` (`consumable`, `0.5 kg`): `+20 sed`, `-6 salud`, `+3 radiacion`
   * `lata_frijoles` (`consumable`, `0.4 kg`): `+25 hambre`
@@ -76,7 +78,8 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
   * `pistola_9mm` (`weapon`, `1.0 kg`, no apilable): `damage: 25`, `ammo: municion_9mm`
   * `municion_9mm` (`ammo`, `0.02 kg`): munición para pistola 9mm
   * `mochila_ligera` (`gear`, `0.8 kg`, no apilable): `+10 kg` de `pesoMax` al equiparse
-  * `linterna` (`gear`, `0.4 kg`, no apilable): **solo funciona equipada** en el slot `light`. Sus efectos son `nightSpeed: 0.85` (velocidad nocturna), `searchBonus: 0.15` y `extraFindBonus: 0.2` (búsqueda; ver Saqueo). El jugador empieza con una equipada.
+  * `linterna` (`gear`, `0.4 kg`, no apilable): **solo funciona equipada** en el slot `light`. Sus efectos son `nightSpeed: 0.85` (velocidad nocturna), `searchBonus: 0.1` y `extraFindBonus: 0.1` (búsqueda; ver Saqueo; antes de 0.2.0 eran `0.15`/`0.2`). El jugador empieza con una equipada.
+  * **Materiales de crafteo (Fase 2):** `lena` (`material`, `1.0 kg`; casas, talleres y campo abierto), `tela_limpia` (`material`, `0.1 kg`; casas, farmacias, hospitales), `encendedor` (`material`, `0.05 kg`; casas, tiendas, gasolineras; herramienta), `filtro_casero` (`gear`, `0.4 kg`, no apilable; solo se craftea; herramienta).
   * **El motor no consulta ids de ítems:** usa helpers por `effects`. `equippedEffect(s, clave)` da el mejor valor entre los ítems **equipados** (luz, velocidad nocturna) y `weaponInfo(s)` el arma equipada con su `effects.ammo` y las balas disponibles. Un ítem nuevo con esos efectos funciona sin tocar el motor.
 * **Posición del jugador:** `player.pos` (`[lat, lng]`) es la posición real. `player.currentLocationId` es el id del nodo donde está, o `null` en campo abierto. Las partidas sin `pos` (anteriores a 0.1.2) se migran al cargar, tomando las coordenadas de su nodo.
 * **Esquema de `Location`:** Cada ubicación debe incluir `id`, `name`, `state`, `coords` (`[lat, lng]`), `biome` (`desierto`, `semiarido`, `sierra`, `urbano`, `selva`), `baseRadiation` (radiación ambiental base por hora), `danger` (`1-5`), `connections` (array de IDs de nodos conectados), `citySize` (`hamlet` | `town` | `city` | `metro`), `localBuildings` (edificios con nombre propio: `[tipo, nombre]`) y `buildings`. Este último no se escribe a mano: lo genera `genBuildings(id, citySize, localBuildings)` y contiene objetos con `id`, `name`, `type` y `lootPool`.
@@ -100,7 +103,7 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
 * **Estadísticas base (`0` a `100`, acotadas en `[0, 100]`):**
   * **Escala:** en `salud`, `energia`, `hambre` y `sed`, `100` es óptimo y `0` es crítico. En `radiacion`, `0` es limpio y `100` es dosis letal.
   * `salud`: Si llega a `0`, se activa el estado de derrota (`Game Over`) con opción de reiniciar o cargar partida.
-  * `energia`: Se consume al viajar a pie/bicicleta o saquear; se recupera con **Descansar 1 h** (`+10`) o **Dormir 8 h** (`+12/h`). Dormir también regenera `+1.5 salud/h` si no hay estados negativos.
+  * `energia`: Se consume al viajar a pie/bicicleta o saquear; se recupera con **Descansar 1 h** (`+10`) o **Dormir 8 h** (`+12/h`). Dormir también regenera `+1.5 salud/h` si no hay estados negativos. Junto a una fogata encendida, descansar o dormir regenera `+1 salud/h` extra (mismas condiciones).
   * `hambre` y `sed`: Bajan cada hora de juego (`hambre`: `-1.5/h` base; `sed`: `-2.5/h` base × multiplicador de clima). En bioma `desierto`, `sed` se multiplica por `1.5x` (`-3.75/h` en clima despejado). Si llegan a `0`, duplican el daño horario de su estado negativo (`-2 salud/h` por `hambre = 0`; `-4 salud/h` por `sed = 0`).
   * `radiacion`: Se acumula por hora según la latitud del jugador, `baseRadiation` del nodo y cercanía a `radiationFrontLat`:
     * `ganancia/h = baseRadiation × (1 + max(0, 1.5 − |radiationFrontLat − lat|))`
@@ -128,7 +131,7 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
   * **Terreno de un punto suelto:** bioma, `baseRadiation` y `danger` del nodo más cercano. En viaje, la radiación base se interpola entre el terreno de origen y el de destino.
   * **Estimación de sed:** se muestrean 10 puntos de la línea del viaje. La sed usa la fracción del trayecto en desierto (`× 1.5` solo en esa parte), y la UI la muestra como "ruta N% desierto" junto al bioma del destino.
   * **Vista previa:** mientras el modal de viaje está abierto, el mapa dibuja una línea punteada y un círculo hacia el destino. Un clic a menos de `0.5 km` de tu posición no abre el modal.
-  * **Campo abierto:** se puede descansar y dormir. No hay edificios, pero existe **"Registrar entorno"** (`0.5 h`, `-5 energía`). Se limita por celda de `0.05°`, con el progreso en `exploredBuildings` bajo la clave `wild:<lat>,<lng>` hasta `100%`. La probabilidad base es baja (`35%`; la luz y la noche la afectan igual que en edificios), solo da `agua_sucia`, `lata_frijoles` o `chatarra` (`WILD_POOL`), y el riesgo de incidente es el del nodo más cercano. El panel muestra los 2 nodos más cercanos para volver. Si mueres en el camino, quedas donde caíste.
+  * **Campo abierto:** se puede descansar y dormir. No hay edificios, pero existe **"Registrar entorno"** (`0.5 h`, `-5 energía`). Se limita por celda de `0.05°`, con el progreso en `exploredBuildings` bajo la clave `wild:<lat>,<lng>` hasta `100%`. La probabilidad base es baja (`35%`; la luz y la noche la afectan igual que en edificios), solo da `agua_sucia`, `lata_frijoles`, `chatarra` o `lena` (`WILD_POOL`), y el riesgo de incidente es el del nodo más cercano. El panel muestra los 2 nodos más cercanos para volver. Si mueres en el camino, quedas donde caíste.
   * **Estimación de radiación:** se muestrean 12 puntos de la línea del viaje, interpolando latitud y `baseRadiation`; el frente avanza de forma continua según la duración estimada. La UI muestra `rad +N` en cada ruta y avisa en rojo si la ruta entra en la zona al norte del frente (`×3`) o si se llegaría con `radiacion > 50`.
   * **Confirmación de viaje:** tanto el botón Viajar del panel como el clic en el mapa abren el mismo modal, con vista previa, estimación y avisos.
   * Probabilidad de incidente en viaje: `danger_promedio × 0.4%` por hora caminada (`× 1.5` a campo traviesa) (× `1.25` de noche, × modificador de clima).
@@ -136,7 +139,7 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
 * **Saqueo de edificios y encuentros menores:**
   * Buscar en un edificio consume `30 minutos` (`0.5 h`), `-5 energia` y avanza el progreso de exploración del edificio (`0%` a `100%`) hasta marcarlo como agotado en `exploredBuildings`.
   * Según `danger` del nodo, existe probabilidad de incidente menor (`danger × 3%` por búsqueda, `× 1.5` en edificios `militar` y `× 1.25` en `hospital`, según `BUILDING_DANGER`): rasguño (`-5` a `-10 salud`, 50%), `sangrado` (25%), o encuentro hostil (25%) del que se huye (`-12 salud`, `-10 energia`). Si el jugador tiene equipada `pistola_9mm` y tiene `municion_9mm` en el inventario, dispara `1–3` balas y ahuyenta el encuentro sin daño (regla puente hasta el combate de Fase 3).
-  * **Probabilidad de encontrar algo:** `(75% + searchBonus)` × `(1 − progreso/150)`; con linterna equipada, `90%`. Si se encuentra algo, hay un `(35% + extraFindBonus)` de un segundo ítem; con linterna equipada, `55%`. **De noche sin luz equipada** se busca a oscuras: la probabilidad se reduce a la mitad.
+  * **Probabilidad de encontrar algo:** `(75% + searchBonus)` × `(1 − progreso/150)`; con linterna equipada, `85%`. Si se encuentra algo, hay un `(35% + extraFindBonus)` de un segundo ítem; con linterna equipada, `45%`. **De noche sin luz equipada** se busca a oscuras: la probabilidad se reduce a la mitad.
   * **Tirar equipo:** tirar un ítem no apilable o equipado pide confirmación.
   * **UI:** en nodos con 7 o más edificios, la lista se agrupa por tipo en grupos plegables (`<details>`), con su cantidad, los agotados y el aviso de peligro extra. Los grupos abiertos se recuerdan durante la sesión.
   * El botín baja conforme avanza la exploración. Cada edificio usa un `lootPool` por tipo: `[itemId, peso relativo, cantidad máxima]`.
@@ -145,6 +148,19 @@ Tras un colapso nuclear/biológico en Estados Unidos, un frente de radiación ex
   * `inanicion` (`hambre < 15`): `-1 salud/h` (`-2 salud/h` si `hambre = 0`).
   * `enfermedad_radiacion` (`radiacion > 50`): limita el tope efectivo de `salud` a `70` (y a `40` si `radiacion > 80`) hasta reducir `radiacion`.
   * `sangrado`: `-3 salud/h` hasta usar venda o botiquín.
+
+* **Crafteo (Fase 2, `recipes.js` + `crafting.js`):** pestaña `Crafteo` del panel. Cada receta tiene `hours` (pasan por `passTime`: el frente, la sed y la radiación siguen corriendo), `needs` (se consumen), `tools` (deben estar en el inventario y pierden `N` puntos de `durability` por uso; a `0` se pierde esa unidad y, en una pila, la siguiente empieza en `100`), `makes`, y opcionalmente `needsFire` o `fire` (horas).
+
+| Receta | Tiempo | Pide | Da |
+|---|---|---|---|
+| Encender fogata | `0.5 h` | 2 `lena`; 🔧 `encendedor` (−10) | fogata de `8 h` aquí |
+| Hervir agua | `0.25 h` | 1 `agua_sucia`; fogata encendida | 1 `agua_purificada` |
+| Armar filtro casero | `1 h` | `tela_limpia`, `carbon_activado`, `chatarra` | `filtro_casero` |
+| Filtrar agua | `0.25 h` | 1 `agua_sucia`; 🔧 `filtro_casero` (−25: 4 usos) | 1 `agua_purificada` |
+| Hacer vendas | `0.25 h` | `tela_limpia`, `cinta_adhesiva` | 2 `venda` |
+
+  * **Fogata (`world.fire`):** `{ pos, until }` o `null`. Es un estado del lugar: vale solo en la posición exacta donde se encendió (el jugador solo se mueve viajando) hasta `until` (horas absolutas: `(day − 1) × 24 + hour`). Encender otra la reemplaza. Las partidas anteriores a 0.2.0 la migran a `null` (y completan `durability: 100` en el inventario).
+  * **Balance medido (bot, 200 partidas):** antes de la Fase 2 ~92% llegaba a Durango; bajar la linterna a 85%/45% casi no cambia nada (~92%); con crafteo, ~96%. El ajuste de dificultad queda para después de los eventos narrativos.
 
 ## 5. Progresión Geográfica de la Campaña (Norte → Sur)
 1. **Frontera Norte / Desierto (Chihuahua):** Radiación alta, calor/sed exigente, pueblos y puestos fronterizos.
