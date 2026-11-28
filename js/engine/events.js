@@ -1,6 +1,7 @@
 import { ITEMS } from '../data/items.js';
 import { EVENTS } from '../data/events.js';
-import { log, changeStat, passTime, updateConditions, weaponInfo, STAT_KEYS } from '../state.js';
+import { ENEMIES, rollFoes } from '../data/enemies.js';
+import { log, changeStat, passTime, updateConditions, weaponInfo, nearestLocation, STAT_KEYS } from '../state.js';
 import { addItem, removeItem } from './inventory.js';
 
 const STAT_NAME = { salud: 'salud', energia: 'energía', hambre: 'hambre', sed: 'sed', radiacion: 'radiación' };
@@ -55,7 +56,9 @@ export function choiceBlock(s, choice) {
 export function startEvent(s, id, dest = null, site = null) {
   const ev = EVENTS[id];
   if (ev.choices) {
-    s.pendingEvent = { id, dest, site };
+    // Si se puede pelear, el grupo enemigo se sortea ya: el jugador decide sabiendo contra qué (y recargar no lo cambia).
+    const foes = ev.choices.some((c) => c.fx.combat) ? rollFoes(nearestLocation(s.player.pos).danger, site) : null;
+    s.pendingEvent = { id, dest, site, foes };
     log(s, `${ev.good ? '' : '⚠ '}${ev.text}`);
     return { id, pending: true, text: ev.text };
   }
@@ -74,17 +77,25 @@ export function rollEvent(s, context, dest = null, site = null) {
 }
 
 // Resuelve el evento pendiente con la opción i. Devuelve { ok, msg, dest, combat }; combat (opción Pelear) trae
-// { context, site, dest } para startCombat.
+// { context, site, dest, foes } para startCombat.
 export function resolveEvent(s, i) {
   const ev = EVENTS[s.pendingEvent?.id];
   const choice = ev?.choices[i];
   if (!choice) return { ok: false, msg: 'No hay nada que decidir.' };
   const block = choiceBlock(s, choice);
   if (block) return { ok: false, msg: `${block}.` };
-  const { dest, site = null } = s.pendingEvent;
+  const { dest, site = null, foes = null } = s.pendingEvent;
   s.pendingEvent = null;
   const sum = apply(s, choice.fx);
   const msg = `${choice.text}${sum ? ` (${sum})` : ''}`;
   log(s, msg);
-  return { ok: true, msg, dest, combat: choice.fx.combat ? { context: ev.context, site, dest } : null };
+  return { ok: true, msg, dest, combat: choice.fx.combat ? { context: ev.context, site, dest, foes } : null };
+}
+
+// Aviso del grupo enemigo: "2 saqueadores y 1 perro".
+export function foesText(foes) {
+  const n = {};
+  for (const f of foes) n[f] = (n[f] || 0) + 1;
+  const parts = Object.entries(n).map(([t, k]) => `${k} ${k > 1 ? ENEMIES[t].plural : ENEMIES[t].name.toLowerCase()}`);
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} y ${parts.at(-1)}` : parts[0];
 }

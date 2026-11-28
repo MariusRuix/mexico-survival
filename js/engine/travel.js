@@ -1,6 +1,6 @@
 import { LOCATIONS } from '../data/locations.js';
 import { rollEvent } from './events.js';
-import { log, passTime, isNight, isDead, weatherMods, nearestLocation, currentLocation, inPlayArea, equippedEffect, radiationPerHour, fireHoursLeft, SED_PER_HOUR, FRONT_STOP_LAT, FRONT_PER_DAY } from '../state.js';
+import { log, passTime, isNight, isDead, weatherMods, nearestLocation, currentLocation, cityAt, buildingAt, inPlayArea, equippedEffect, radiationPerHour, fireHoursLeft, SED_PER_HOUR, FRONT_STOP_LAT, FRONT_PER_DAY } from '../state.js';
 import { totalWeight, pesoMaxOf, useItem } from './inventory.js';
 
 const WALK_KMH = 4.5;
@@ -13,7 +13,8 @@ const FIRE_REGEN = 1; // salud/h extra al descansar o dormir junto a una fogata
 const OFFROAD_SPEED = 0.7;  // campo traviesa: sin carretera entre los nodos
 const OFFROAD_DANGER = 1.5;
 export const GOAL_LOCATION = 'durango'; // objetivo de Fase 1
-const SNAP_KM = 5; // un clic a menos de esto de un nodo cuenta como ir al nodo
+const SNAP_KM = 5; // un clic fuera de la ciudad pero a menos de esto de su centro cuenta como ir a la ciudad
+export const MIN_TRIP_KM = 0.02; // más cerca que esto ya estás ahí
 
 export function haversineKm([lat1, lng1], [lat2, lng2]) {
   const R = 6371, rad = Math.PI / 180;
@@ -22,10 +23,13 @@ export function haversineKm([lat1, lng1], [lat2, lng2]) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
-// Destino = id de nodo o punto [lat, lng]. Devuelve { loc, coords, name, terrain } o null si no es válido.
+// Destino = id de nodo (su centro) o punto [lat, lng]. Un punto dentro del radio de una ciudad
+// (p. ej. un edificio) se queda en ese punto. Devuelve { loc, coords, name, terrain } o null si no es válido.
 export function resolveDest(dest) {
   let loc = typeof dest === 'string' ? LOCATIONS[dest] : null;
   if (!loc && !(Array.isArray(dest) && dest.length === 2 && dest.every(Number.isFinite) && inPlayArea(dest))) return null;
+  const city = !loc && cityAt(dest);
+  if (city) return { loc: city, coords: dest, name: city.name, terrain: city };
   const coords = loc ? loc.coords : dest;
   const near = nearestLocation(coords);
   if (!loc && haversineKm(coords, near.coords) <= SNAP_KM) loc = near;
@@ -48,6 +52,7 @@ function desertShare(a, b, n = 10) {
 const onRoad = (pos, a, b) => haversineKm(pos, a.coords) + haversineKm(pos, b.coords) - haversineKm(a.coords, b.coords) < 1;
 function isOffroad(s, d) {
   const here = currentLocation(s);
+  if (here && d.loc?.id === here.id) return false; // calles de la misma ciudad
   if (here) return !here.connections.includes(d.loc?.id);
   return !d.loc?.connections.some((c) => onRoad(s.player.pos, LOCATIONS[c], d.loc));
 }
@@ -131,9 +136,10 @@ export function travel(s, dest) {
   const d = resolveDest(dest);
   if (!d) return { ok: false, msg: 'Ese punto está fuera de la zona jugable.' };
   const start = [...s.player.pos], end = d.coords;
-  if (haversineKm(start, end) < 0.5) return { ok: false, msg: 'Ya estás ahí.' };
+  if (haversineKm(start, end) < MIN_TRIP_KM) return { ok: false, msg: 'Ya estás ahí.' };
   const from = nearestLocation(start), to = d.terrain;
   const fromName = currentLocation(s)?.name || 'campo abierto';
+  const local = !!d.loc && currentLocation(s)?.id === d.loc.id; // caminar entre edificios de la misma ciudad
   const offroad = isOffroad(s, d);
   const lf = loadFactor(s);
   if (lf.blocked) return { ok: false, msg: 'Sobrepeso extremo: no puedes moverte. Tira algo.' };
@@ -143,7 +149,7 @@ export function travel(s, dest) {
   const energyPerHour = WALK_ENERGY * lf.cost;
   const startDay = s.world.day, startHour = s.world.hour;
   let done = 0, incidents = 0;
-  log(s, `Sales de ${fromName} hacia ${d.name} (${Math.round(total)} km${offroad ? ', campo traviesa' : ''}).`);
+  if (!local) log(s, `Sales de ${fromName} hacia ${d.name} (${Math.round(total)} km${offroad ? ', campo traviesa' : ''}).`);
 
   while (done < total - 1e-6 && !isDead(s)) {
     const t = done / total;
@@ -177,6 +183,7 @@ export function travel(s, dest) {
       if (rollEvent(s, 'ruta', dest).pending && total - done > 0.5) {
         const t2 = Math.min(1, done / total);
         s.player.pos = [start[0] + (end[0] - start[0]) * t2, start[1] + (end[1] - start[1]) * t2];
+        s.player.currentLocationId = cityAt(s.player.pos)?.id ?? null; // un evento en las calles te deja en la ciudad
         const hours = (s.world.day - startDay) * 24 + s.world.hour - startHour;
         log(s, `Te detienes a ${Math.round(Math.max(0, total - done))} km de ${d.name}.`);
         return { ok: true, interrupted: true, hours, incidents, msg: 'Te detienes en el camino.' };
@@ -188,11 +195,13 @@ export function travel(s, dest) {
   s.player.pos = [...end];
   s.player.currentLocationId = d.loc?.id ?? null;
   const hours = (s.world.day - startDay) * 24 + s.world.hour - startHour;
-  log(s, `Llegas a ${d.name} tras ${hours.toFixed(1)} h de camino.`);
+  const bld = buildingAt(s);
+  if (local) log(s, `Caminas ${total.toFixed(1)} km hasta ${bld ? bld.name : 'otro punto de la ciudad'} (${Math.round(hours * 60)} min).`);
+  else log(s, `Llegas a ${d.name} tras ${hours.toFixed(1)} h de camino.`);
   // Objetivo de Fase 1: la primera llegada a Durango es una victoria (una sola vez por partida).
   const victory = d.loc?.id === GOAL_LOCATION && !s.reachedDurango;
   if (victory) { s.reachedDurango = true; log(s, 'Objetivo alcanzado: Durango.'); }
-  return { ok: true, hours, incidents, victory, msg: `Llegas a ${d.name}.` };
+  return { ok: true, hours, incidents, victory, local, msg: `Llegas a ${bld && local ? bld.name : d.name}.` };
 }
 
 // Descansar 1 h o dormir 8 h donde estés. Junto a una fogata se recupera algo de salud.

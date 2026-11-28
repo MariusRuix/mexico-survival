@@ -1,7 +1,7 @@
 import { ITEMS } from '../data/items.js';
 import { LOCATIONS, WILD_POOL, BUILDING_DANGER } from '../data/locations.js';
 import { rollEvent } from './events.js';
-import { log, changeStat, passTime, updateConditions, isDead, isNight, STAT_KEYS, equippedEffect, equipSlot, nearestLocation } from '../state.js';
+import { log, changeStat, passTime, updateConditions, isDead, isNight, STAT_KEYS, equippedEffect, equipSlot, nearestLocation, buildingAt } from '../state.js';
 
 export const totalWeight = (s) =>
   s.player.inventory.reduce((sum, i) => sum + ITEMS[i.itemId].weight * i.qty, 0);
@@ -137,6 +137,7 @@ export function searchBuilding(s, buildingId) {
   const loc = LOCATIONS[s.player.currentLocationId];
   const bld = loc?.buildings.find((x) => x.id === buildingId);
   if (!bld) return { ok: false, msg: 'Ese edificio no está aquí.' };
+  if (buildingAt(s)?.id !== bld.id) return { ok: false, msg: `Primero camina hasta ${bld.name}.` };
   return search(s, buildingId, bld.name, bld.lootPool, loc.danger * (BUILDING_DANGER[bld.type] || 1), FIND_CHANCE, bld.type);
 }
 

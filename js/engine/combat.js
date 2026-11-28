@@ -2,7 +2,7 @@
 // El combate vive fuera del GameState (no se guarda a mitad): la UI lo guarda en memoria. Sí modifica s
 // (salud, balas, curaciones, botín) y al terminar pasa COMBAT_HOURS.
 import { ITEMS } from '../data/items.js';
-import { ENEMIES } from '../data/enemies.js';
+import { ENEMIES, rollFoes } from '../data/enemies.js';
 import { log, changeStat, passTime, isDead, weaponInfo, nearestLocation } from '../state.js';
 import { addItem, removeItem, useItem } from './inventory.js';
 
@@ -30,12 +30,9 @@ export function gun(s) {
   return w?.ammoId && w.ammo > 0 && w.item.effects.damage ? w : null;
 }
 
-// Enemigos según el peligro del lugar: 1–2 (peligro 1–2), 2–3 (3), 3–4 (4–5). Militares solo en edificios militares.
-const foeCount = (danger) => (danger <= 2 ? rint(1, 2) : danger === 3 ? rint(2, 3) : rint(3, 4));
-const foeType = (site) => (site === 'militar' && Math.random() < 0.5 ? 'militar' : Math.random() < 0.25 ? 'perro' : 'saqueador');
-
 // context: 'saqueo' | 'ruta' (cambia el aspecto de las coberturas). site: tipo de edificio. dest: viaje interrumpido.
-export function startCombat(s, { context = 'ruta', site = null, dest = null } = {}) {
+// foes: tipos ya sorteados por el evento (si faltan, se sortean aquí según el peligro del lugar).
+export function startCombat(s, { context = 'ruta', site = null, dest = null, foes: types = null } = {}) {
   const used = new Set();
   const place = (x0, x1) => {
     let x, y;
@@ -44,10 +41,8 @@ export function startCombat(s, { context = 'ruta', site = null, dest = null } = 
     return { x, y };
   };
   const you = { ...place(0, 0), ap: AP };
-  const foes = Array.from({ length: foeCount(nearestLocation(s.player.pos).danger) }, () => {
-    const type = foeType(site);
-    return { type, hp: ENEMIES[type].hp, ...place(COLS - 3, COLS - 1) };
-  });
+  const foes = (types || rollFoes(nearestLocation(s.player.pos).danger, site))
+    .map((type) => ({ type, hp: ENEMIES[type].hp, ...place(COLS - 3, COLS - 1) }));
   const cover = {}; // "x,y" → 1 (media, se puede pasar) | 2 (total, bloquea el paso)
   for (let i = 0; i < 7; i++) { const p = place(1, COLS - 2); cover[key(p.x, p.y)] = Math.random() < 0.6 ? 1 : 2; }
   const c = { context, site, dest, you, foes, cover, log: [], over: null, loot: [] };

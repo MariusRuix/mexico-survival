@@ -1,16 +1,19 @@
 // Autoprueba sin DOM: node tests/sim.test.mjs
 import assert from 'node:assert/strict';
-import { newGame, serialize, deserialize, isDead, passTime, inPlayArea, FRONT_STOP_LAT, equippedEffect, weaponInfo, migrate } from '../js/state.js';
-import { LOCATIONS, CITY_TEMPLATES, LEGACY_BUILDING_IDS, genBuildings } from '../js/data/locations.js';
+import { newGame, serialize, deserialize, isDead, passTime, inPlayArea, FRONT_STOP_LAT, equippedEffect, weaponInfo, migrate, buildingAt, spotsOf, cityAt } from '../js/state.js';
+import { LOCATIONS, CITY_TEMPLATES, LEGACY_BUILDING_IDS, genBuildings, CITY_RADIUS_KM, buildingSpots } from '../js/data/locations.js';
 import { ITEMS } from '../js/data/items.js';
 import { haversineKm, travel, rest, tripInfo, routeRadiation } from '../js/engine/travel.js';
 import { RECIPES } from '../js/data/recipes.js';
 import { EVENTS } from '../js/data/events.js';
-import { startEvent, rollEvent, resolveEvent, choiceBlock } from '../js/engine/events.js';
+import { startEvent, rollEvent, resolveEvent, choiceBlock, foesText } from '../js/engine/events.js';
 import { craft, missing } from '../js/engine/crafting.js';
 import { ENEMIES } from '../js/data/enemies.js';
 import { startCombat, hitChance, coverOf, reachable, moveTo, shoot, melee, heal, flee, endTurn, alive, dist, meleeDamage, gun, healItems, COLS, ROWS, AP } from '../js/engine/combat.js';
 import { searchBuilding, searchWild, wildKey, useItem, addItem, hasItem, dropItem, totalWeight, pesoMaxOf, toggleEquip, canEquip } from '../js/engine/inventory.js';
+
+// Pararse en un edificio de la ciudad actual (sin caminar: para probar el saqueo aislado).
+const at = (g, id) => { g.player.pos = [...spotsOf(g, LOCATIONS[g.player.currentLocationId])[id]]; return g; };
 
 // Datos coherentes
 for (const l of Object.values(LOCATIONS)) {
@@ -48,7 +51,7 @@ const findRate = (withLight, hour) => {
   for (let k = 0; k < 2000; k++) {
     const g = newGame(); g.world.hour = hour;
     if (!withLight) { g.player.inventory = g.player.inventory.filter((i) => i.itemId !== 'linterna'); g.player.equipped.light = null; }
-    if (searchBuilding(g, 'juarez_tienda_0').found.length) ok++;
+    if (searchBuilding(at(g, 'juarez_tienda_0'), 'juarez_tienda_0').found.length) ok++;
   }
   return ok / 2000;
 };
@@ -151,9 +154,42 @@ legacy.exploredBuildings = { juarez_oxxo: 60, chi_militar: 100, fantasma_1: 40, 
 assert.deepEqual(deserialize(JSON.stringify(legacy)).exploredBuildings, { juarez_tienda_0: 60, chihuahua_militar_0: 100, 'wild:30.20,-105.60': 22 });
 assert.equal(LOCATIONS.juarez.buildings.find((b) => b.id === 'juarez_militar_0').name, 'Puesto fronterizo');
 // Edificios militares: más peligro (danger 3 × 1.5 × 3% = 13.5% vs 9% en una tienda)
-const incidentAt = (id) => { const g = newGame(); return withRandom(0.12, () => searchBuilding(g, id)).event !== null; };
+const incidentAt = (id) => { const g = at(newGame(), id); return withRandom(0.12, () => searchBuilding(g, id)).event !== null; };
 assert.equal(incidentAt('juarez_militar_0'), true);
 assert.equal(incidentAt('juarez_tienda_0'), false);
+
+// ---------- Edificios en el mapa (0.4.0) ----------
+// Posiciones: fijas por semilla, distintas entre semillas, dentro del radio y separadas
+for (const l of Object.values(LOCATIONS)) {
+  const a = buildingSpots(123, l), b = buildingSpots(124, l), R = CITY_RADIUS_KM[l.citySize];
+  assert.deepEqual(Object.keys(a).sort(), l.buildings.map((x) => x.id).sort());
+  assert.notDeepEqual(a, b, `${l.id}: misma posición con otra semilla`);
+  const pts = Object.values(a);
+  for (const p of pts) {
+    assert.ok(haversineKm(p, l.coords) <= R + 0.01 && inPlayArea(p), `${l.id} fuera del radio`);
+    assert.equal(cityAt(p)?.id, l.id);
+  }
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) assert.ok(haversineKm(pts[i], pts[j]) > 0.06, `${l.id}: edificios encimados`);
+}
+assert.deepEqual(buildingSpots(123, LOCATIONS.chihuahua), buildingSpots(123, LOCATIONS.chihuahua));
+// Se busca solo parado en el edificio; caminar hasta él cuesta minutos, por calles (no campo traviesa) y sigues en la ciudad
+s = newGame();
+assert.equal(buildingAt(s), null); // llegas al centro
+assert.match(searchBuilding(s, 'juarez_tienda_0').msg, /camina hasta/);
+const spot = spotsOf(s, LOCATIONS.juarez).juarez_tienda_0;
+assert.equal(tripInfo(s, spot).offroad, false);
+const hop = withRandom(0.99, () => travel(s, spot));
+assert.ok(hop.ok && hop.local && hop.hours > 0 && hop.hours < 0.6, JSON.stringify(hop));
+assert.equal(s.player.currentLocationId, 'juarez');
+assert.equal(buildingAt(s)?.id, 'juarez_tienda_0');
+assert.ok(searchBuilding(s, 'juarez_tienda_0').ok);
+assert.equal(searchBuilding(s, 'juarez_casa_0').ok, false); // otro edificio: hay que caminar
+assert.ok(withRandom(0.99, () => travel(s, 'villa_ahumada')).ok); // desde un edificio se sale por la carretera
+// La semilla se guarda; una partida vieja recibe una
+s = newGame();
+assert.equal(deserialize(serialize(s)).world.seed, s.world.seed);
+const sinSemilla = JSON.parse(serialize(s)); delete sinSemilla.world.seed;
+assert.ok(Number.isInteger(deserialize(JSON.stringify(sinSemilla)).world.seed));
 
 // ---------- Preparación Fase 2 ----------
 const supplied = (g) => { addItem(g, 'agua_purificada', 30); addItem(g, 'lata_frijoles', 15); return g; };
@@ -282,7 +318,7 @@ for (const e of Object.values(EVENTS)) {
 s = newGame(); startEvent(s, 'emboscada');
 assert.ok(choiceBlock(s, EVENTS.emboscada.choices[0]));
 assert.equal(resolveEvent(s, 0).ok, false);
-assert.equal(searchBuilding(s, 'juarez_tienda_0').ok, false); // con un evento pendiente no se saquea
+assert.equal(searchBuilding(at(s, 'juarez_tienda_0'), 'juarez_tienda_0').ok, false); // con un evento pendiente no se saquea
 assert.equal(travel(s, 'villa_ahumada').ok, false); // ni se viaja
 assert.ok(resolveEvent(s, 3).ok); // Correr
 assert.deepEqual([s.player.stats.salud, s.player.stats.energia, s.pendingEvent], [88, 90, null]);
@@ -304,7 +340,8 @@ const r5 = withSeq([0.001, 0.6], () => travel(s, 'villa_ahumada')); // incidente
 assert.ok(r5.ok && r5.interrupted, JSON.stringify(r5));
 assert.equal(s.player.currentLocationId, null);
 assert.ok(s.player.pos[0] < LOCATIONS.juarez.coords[0] && s.player.pos[0] > LOCATIONS.villa_ahumada.coords[0]);
-assert.deepEqual(s.pendingEvent, { id: 'emboscada', dest: 'villa_ahumada', site: null });
+assert.deepEqual({ ...s.pendingEvent, foes: undefined }, { id: 'emboscada', dest: 'villa_ahumada', site: null, foes: undefined });
+assert.ok(s.pendingEvent.foes.length >= 1);
 assert.deepEqual(deserialize(serialize(s)), s); // el evento pendiente se guarda
 assert.equal(tripInfo(s, 'villa_ahumada').offroad, false); // sigues en la carretera
 assert.equal(tripInfo(s, 'el_sueco').offroad, true);
@@ -323,7 +360,18 @@ assert.equal(canEquip('cuchillo'), null); // el cuchillo no se equipa: cuenta co
 // Pelear: sin requisitos; resolveEvent devuelve con qué abrir el combate (site = tipo de edificio)
 s = newGame(); startEvent(s, 'saqueadores', null, 'militar');
 assert.equal(choiceBlock(s, EVENTS.saqueadores.choices[1]), null);
-assert.deepEqual(resolveEvent(s, 1).combat, { context: 'saqueo', site: 'militar', dest: null });
+const grupo = s.pendingEvent.foes; // sorteado al aparecer: Juárez (peligro 3) → 2–3
+assert.ok(grupo.length >= 2 && grupo.length <= 3 && grupo.every((f) => ENEMIES[f]));
+assert.deepEqual(resolveEvent(s, 1).combat, { context: 'saqueo', site: 'militar', dest: null, foes: grupo });
+assert.deepEqual(startCombat(newGame(), { foes: grupo }).foes.map((f) => f.type), grupo); // pelea contra los anunciados
+assert.equal(foesText(['saqueador', 'perro', 'saqueador']), '2 saqueadores y 1 perro');
+assert.equal(foesText(['perro']), '1 perro');
+startEvent(s, 'corte'); assert.equal(s.pendingEvent, null); // simple: no queda pendiente
+startEvent(s, 'viajero'); assert.equal(s.pendingEvent.foes, null); // sin opción Pelear: sin grupo
+const sinGrupo = JSON.parse(serialize(s)); delete sinGrupo.pendingEvent.foes; // guardado 0.3.0
+assert.equal(deserialize(JSON.stringify(sinGrupo)).pendingEvent.foes, null);
+sinGrupo.pendingEvent.foes = ["dragon"]; assert.equal(deserialize(JSON.stringify(sinGrupo)), null);
+s.pendingEvent = null;
 assert.equal(s.pendingEvent, null);
 // Arranque: tú en la columna 0, ellos en las 3 últimas; cantidad según el peligro (Juárez: 3 → 2–3); militares solo en edificios militares
 for (let k = 0; k < 300; k++) {
@@ -350,7 +398,7 @@ assert.equal(moveTo(c, 3, 0).ok, false);
 // Disparar: 2 AP y 1 bala; golpe: 2 AP, adyacente, el mejor melee que lleves (puños 8, cuchillo 12)
 s = newGame(); addItem(s, 'pistola_9mm'); addItem(s, 'municion_9mm', 3);
 toggleEquip(s, s.player.inventory.findIndex((i) => i.itemId === 'pistola_9mm'));
-c = arena([{ type: 'saqueador', hp: 40, x: 1, y: 1 }, { type: 'perro', hp: 25, x: 5, y: 5 }]);
+c = arena([{ type: 'saqueador', hp: 40, x: 1, y: 1 }, { type: 'perro', hp: 20, x: 4, y: 4 }]);
 assert.ok(withRandom(0, () => shoot(s, c, 0)).ok);
 assert.deepEqual([c.foes[0].hp, c.you.ap, qty(s, 'municion_9mm')], [15, 2, 2]);
 assert.equal(meleeDamage(s), 8);
@@ -359,7 +407,7 @@ assert.equal(melee(s, c, 1).ok, false); // lejos
 assert.ok(withRandom(0, () => melee(s, c, 0)).ok);
 assert.deepEqual([c.foes[0].hp, c.you.ap], [3, 0]);
 assert.equal(shoot(s, c, 0).ok, false); // sin AP
-// Turno enemigo: el perro se acerca (5 AP) y muerde; el saqueador pegado a ti dispara
+// Turno enemigo: el perro se acerca (4 AP); el saqueador pegado a ti dispara
 withRandom(0, () => endTurn(s, c));
 assert.equal(c.you.ap, AP);
 assert.ok(s.player.stats.salud < 100);
@@ -378,7 +426,7 @@ withRandom(0, () => melee(s, c, 0));
 assert.equal(c.over, 'win'); assert.ok(c.loot.length && hasItem(s, 'municion_9mm'));
 assert.equal(s.world.hour, h0 + 0.25);
 // Muerte en combate
-s = newGame(); s.player.stats.salud = 3; c = arena([{ type: 'perro', hp: 25, x: 1, y: 0 }]);
+s = newGame(); s.player.stats.salud = 3; c = arena([{ type: 'perro', hp: 20, x: 1, y: 0 }]);
 withRandom(0, () => endTurn(s, c));
 assert.equal(c.over, 'dead'); assert.ok(isDead(s));
 
@@ -453,18 +501,37 @@ for (let r = 0; r < runs; r++) {
       if (i >= 0 && (s.player.conditions.includes('sangrado') || s.player.stats.salud < 50)) useItem(s, i);
     }
   };
+  // Caminar hasta el edificio (un evento en la calle puede detenerte: se decide y se sigue).
+  const goTo = (b) => {
+    const p = spotsOf(s, LOCATIONS[b.id.slice(0, b.id.lastIndexOf('_', b.id.lastIndexOf('_') - 1))])[b.id]; // id = <ciudad>_<tipo>_<n>
+    for (let k = 0; k < 5 && buildingAt(s)?.id !== b.id && !isDead(s); k++) { travel(s, p); eat(); }
+  };
+  // Orden de visita como un jugador: siempre el edificio más cercano al anterior.
+  const route = (loc) => {
+    const spots = spotsOf(s, loc), left = [...loc.buildings], out = [];
+    let pos = s.player.pos;
+    while (left.length) {
+      left.sort((a, b) => haversineKm(pos, spots[a.id]) - haversineKm(pos, spots[b.id]));
+      out.push(left.shift()); pos = spots[out.at(-1).id];
+    }
+    return out;
+  };
   for (const next of ['villa_ahumada', 'el_sueco', 'chihuahua', 'delicias', 'parral', 'la_zarca', 'rodeo', 'durango']) {
-    for (const b of LOCATIONS[s.player.currentLocationId].buildings) {
-      while ((s.exploredBuildings[b.id] || 0) < 40 && !isDead(s)) { if (s.player.stats.energia < 10) rest(s, 8); searchBuilding(s, b.id); eat(); }
+    for (const b of route(LOCATIONS[s.player.currentLocationId])) {
+      if ((s.exploredBuildings[b.id] || 0) < 40) goTo(b);
+      while ((s.exploredBuildings[b.id] || 0) < 40 && !isDead(s)) { if (s.player.stats.energia < 10) rest(s, 8); if (!searchBuilding(s, b.id).ok) break; eat(); }
     }
     // como un jugador que mira el 'Llevar: agua x/y' de la UI
     const carried = (ids) => s.player.inventory.reduce((n, e) => n + (ids.includes(e.itemId) ? e.qty : 0), 0);
-    for (const b of LOCATIONS[s.player.currentLocationId].buildings) {
+    for (const b of route(LOCATIONS[s.player.currentLocationId])) {
+      let walked = false;
       while ((s.exploredBuildings[b.id] || 0) < 100 && !isDead(s)) {
         const t = tripInfo(s, next);
         if (carried(['agua_purificada', 'agua_sucia']) >= t.water && carried(['lata_frijoles', 'racion_seca']) >= t.food) break;
+        if (!walked) { goTo(b); walked = true; }
         if (s.player.stats.energia < 10) rest(s, 8);
-        searchBuilding(s, b.id); eat();
+        if (!searchBuilding(s, b.id).ok) break; // p. ej. no pudo llegar al edificio
+        eat();
       }
     }
     while (totalWeight(s) > pesoMaxOf(s)) {

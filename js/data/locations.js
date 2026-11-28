@@ -55,6 +55,48 @@ export function genBuildings(cityId, size, local = []) {
   return out;
 }
 
+// ---------- Edificios en el mapa ----------
+// Radio de la ciudad en km: los edificios se reparten dentro y caminar entre ellos cuesta tiempo.
+export const CITY_RADIUS_KM = { hamlet: 0.4, town: 0.8, city: 1.5, metro: 3 };
+const KM_PER_DEG = 111.32;
+
+// Generador pseudoaleatorio con semilla (mulberry32): mismo seed → mismas posiciones.
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const hash = (str) => [...str].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261);
+
+// Posiciones [lat, lng] de los edificios de una ciudad para la semilla de la partida: { [buildingId]: coords }.
+// Al azar dentro del radio, separados entre sí y del centro (donde llegas). Memoizado: es puro.
+const spotCache = new Map();
+export function buildingSpots(seed, loc) {
+  const key = `${seed}|${loc.id}`;
+  if (spotCache.has(key)) return spotCache.get(key);
+  const R = CITY_RADIUS_KM[loc.citySize], n = loc.buildings.length, rand = rng(seed ^ hash(loc.id));
+  const gap = R * 0.9 / Math.sqrt(n); // separación mínima entre edificios (km)
+  const pts = [];
+  for (const b of loc.buildings) {
+    let p;
+    for (let k = 0; k < 50; k++) { // si no cabe tras 50 intentos, se queda el último
+      const r = R * Math.sqrt(rand()), a = rand() * 2 * Math.PI;
+      p = [r * Math.cos(a), r * Math.sin(a)]; // km al norte / al este
+      if (r >= gap / 2 && pts.every(([x, y]) => Math.hypot(x - p[0], y - p[1]) >= gap)) break;
+    }
+    pts.push(p);
+  }
+  const [lat, lng] = loc.coords, cos = Math.cos(lat * Math.PI / 180);
+  const out = Object.fromEntries(loc.buildings.map((b, i) =>
+    [b.id, [+(lat + pts[i][0] / KM_PER_DEG).toFixed(5), +(lng + pts[i][1] / (KM_PER_DEG * cos)).toFixed(5)]]));
+  spotCache.set(key, out);
+  return out;
+}
+
 // citySize: hamlet | town | city | metro. baseRadiation: radiación ambiental por hora. danger: 1-5.
 // localBuildings: edificios con nombre propio (conservan la identidad de cada lugar).
 const NODES = {

@@ -11,6 +11,13 @@
     .leaflet-container { background: #0b0b0b; }
     .tiles-dark { filter: invert(.8) hue-rotate(180deg) brightness(1.1) contrast(.85) grayscale(.3); }
     dialog::backdrop { background: rgb(0 0 0 / .7); }
+    /* Edificios en el mapa (ver renderBuildings en ui.js) */
+    .bld { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; font-size: 15px; line-height: 1;
+      border-radius: 9999px; background: #1c1917; border: 2px solid #a3a3a3; box-shadow: 0 1px 4px rgb(0 0 0 / .6); cursor: pointer; }
+    .bld-done { opacity: .45; filter: grayscale(1); }
+    .bld-here { border-color: #fbbf24; box-shadow: 0 0 0 3px rgb(245 158 11 / .45); }
+    .bld-popup .leaflet-popup-content-wrapper, .bld-popup .leaflet-popup-tip { background: #171717; color: #e5e5e5; border: 1px solid #92400e; }
+    .bld-popup .leaflet-popup-content { margin: 10px 12px; }
     .scroll-thin { scrollbar-width: thin; scrollbar-color: #444 transparent; }
   </style>
 </head>

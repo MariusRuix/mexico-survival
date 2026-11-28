@@ -1,12 +1,12 @@
 import { ITEMS } from './data/items.js';
 import { RECIPES } from './data/recipes.js';
 import { EVENTS } from './data/events.js';
-import { LOCATIONS, BUILDING_DANGER } from './data/locations.js';
-import { newGame, save, load, serialize, deserialize, clock, isDead, saludCap, radiationPerHour, weatherMods, STAT_KEYS, PLAY_AREA, currentLocation, nearestLocation, FRONT_STOP_LAT, weaponInfo, fireHoursLeft } from './state.js';
-import { travel, tripInfo, rest, resolveDest, haversineKm } from './engine/travel.js';
+import { LOCATIONS, BUILDING_DANGER, CITY_RADIUS_KM } from './data/locations.js';
+import { newGame, save, load, serialize, deserialize, clock, isDead, saludCap, radiationPerHour, weatherMods, STAT_KEYS, PLAY_AREA, currentLocation, nearestLocation, FRONT_STOP_LAT, weaponInfo, fireHoursLeft, buildingAt, spotsOf } from './state.js';
+import { travel, tripInfo, rest, resolveDest, haversineKm, MIN_TRIP_KM } from './engine/travel.js';
 import { searchBuilding, searchWild, wildKey, useItem, toggleEquip, dropItem, canEquip, totalWeight, pesoMaxOf } from './engine/inventory.js';
 import { craft, missing } from './engine/crafting.js';
-import { resolveEvent, choiceBlock } from './engine/events.js';
+import { resolveEvent, choiceBlock, foesText } from './engine/events.js';
 import { ENEMIES } from './data/enemies.js';
 import { startCombat, reachable, moveTo, shoot, melee, heal, flee, endTurn, foeAt, hitChance, dist, gun, meleeDamage, healItems, onEdge, COLS, ROWS, AP, COST } from './engine/combat.js';
 
@@ -61,6 +61,10 @@ const routes = L.layerGroup().addTo(map);
 const markers = L.layerGroup().addTo(map);
 const player = L.circleMarker([0, 0], { radius: 7, color: '#fde68a', weight: 3, fillColor: '#f59e0b', fillOpacity: 1, interactive: false }).addTo(map);
 const preview = L.layerGroup().addTo(map); // ruta tentativa mientras el modal de viaje está abierto
+const bldLayer = L.layerGroup().addTo(map); // edificios de la ciudad donde estás
+const BLD_ZOOM = 12; // más lejos que esto los edificios se encimarían: solo se ve el nodo
+let lastCity; // ciudad del render anterior: al llegar a otra, el mapa se acerca a ella
+let popupId = null; // edificio con el popup abierto (se reabre tras cada render)
 let pendingDest = null; // destino del modal de viaje abierto (renderMap lo redibuja)
 // Con un evento pendiente hay que decidir: Escape no lo cierra y, si el navegador lo cierra igual, se vuelve a abrir.
 // Lo mismo con un combate en curso.
@@ -76,6 +80,7 @@ const destKey = (d) => (Array.isArray(d) ? d.map((x) => x.toFixed(4)).join(',') 
 const parseDest = (v) => (v.includes(',') ? v.split(',').map(Number) : v);
 
 // Clic en cualquier punto del mapa: viajar ahí (los marcadores de nodo no propagan su clic).
+map.on('zoomend', () => renderMap());
 map.on('click', (e) => {
   if (isDead(s)) return;
   const dest = [e.latlng.lat, e.latlng.lng];
@@ -83,8 +88,12 @@ map.on('click', (e) => {
   else askTravel(dest);
 });
 
+// Encuadre de la ciudad: su radio con algo de margen.
+const fitCity = (loc) => map.fitBounds(L.latLng(loc.coords).toBounds(CITY_RADIUS_KM[loc.citySize] * 2600), { maxZoom: 16 });
+
 function renderMap() {
   const here = currentLocation(s);
+  if (here?.id !== lastCity) { lastCity = here?.id; if (here) fitCity(here); } // al cambiar el zoom se redibuja (zoomend)
   player.setLatLng(s.player.pos).bringToFront();
   const f = s.world.radiationFrontLat;
   radZone.setBounds([[f, W], [N, E]]);
@@ -112,6 +121,46 @@ function renderMap() {
       .on('click', () => { if (!isHere && !isDead(s)) askTravel(loc.id); })
       .addTo(markers);
   }
+  renderBuildings(here);
+}
+
+// Edificios de la ciudad actual como puntos: clic → popup con su avance y "Caminar" o "Buscar".
+const BLD_ICON = { casa: '🏠', tienda: '🏪', farmacia: '💊', gasolinera: '⛽', taller: '🔧', hospital: '🏥', militar: '💂', purificadora: '💧' };
+function renderBuildings(here) {
+  const reopen = popupId;
+  bldLayer.clearLayers(); // cierra los popups (popupclose borra popupId)
+  if (!here) return;
+  L.circle(here.coords, { radius: CITY_RADIUS_KM[here.citySize] * 1000, color: '#f59e0b', weight: 1, dashArray: '4 6', fill: false, interactive: false }).addTo(bldLayer);
+  if (map.getZoom() < BLD_ZOOM) return;
+  const spots = spotsOf(s, here), at = buildingAt(s);
+  for (const b of here.buildings) {
+    const p = s.exploredBuildings[b.id] || 0, isAt = b.id === at?.id;
+    const cls = `bld${p >= 100 ? ' bld-done' : ''}${isAt ? ' bld-here' : ''}`;
+    const m = L.marker(spots[b.id], {
+      icon: L.divIcon({ className: '', html: `<div class="${cls}">${BLD_ICON[b.type] || '🏚'}</div>`, iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -12] }),
+      title: `${b.name} · ${p}%`, zIndexOffset: isAt ? 1000 : 0,
+    }).bindPopup(() => bldPopup(b, spots[b.id], isAt), { className: 'bld-popup', minWidth: 190 })
+      .on('popupopen', () => { popupId = b.id; })
+      .on('popupclose', () => { if (popupId === b.id) popupId = null; })
+      .addTo(bldLayer);
+    if (b.id === reopen) m.openPopup();
+  }
+}
+
+function bldPopup(b, coords, isAt) {
+  const p = s.exploredBuildings[b.id] || 0, dead = isDead(s) ? 'disabled' : '';
+  const risk = BUILDING_DANGER[b.type] ? ` <span class="text-red-400" title="Más vigilado: más incidentes">⚠ ×${BUILDING_DANGER[b.type]}</span>` : '';
+  let action;
+  if (isAt) action = btn('search', p >= 100 ? 'Agotado' : `Buscar ${p}%`, `data-id="${b.id}" ${p >= 100 ? 'disabled' : dead}`, 'border-amber-700 text-amber-400 hover:bg-amber-950');
+  else {
+    const t = tripInfo(s, coords);
+    action = `<span class="text-neutral-400">${t.km.toFixed(1)} km · ~${Math.max(1, Math.round(t.hours * 60))} min</span>
+      ${btn('travel', 'Caminar', `data-id="${destKey(coords)}" data-confirmed="1" ${t.blocked ? 'disabled' : dead}`, 'border-amber-700 text-amber-400 hover:bg-amber-950')}`;
+  }
+  return `<div class="font-mono text-xs space-y-1.5">
+    <div class="font-bold text-neutral-100">${esc(b.name)}${risk}</div>
+    <div class="h-1 bg-neutral-700 rounded"><div class="h-full bg-amber-600 rounded" style="width:${p}%"></div></div>
+    <div class="flex items-center justify-between gap-2">${action}</div></div>`;
 }
 
 // ---------- Panel ----------
@@ -139,7 +188,7 @@ function tripEst(dest) {
   const t = tripInfo(s, dest), to = resolveDest(dest).terrain;
   const need = (have, n, label) => `<span class="${have < n ? 'text-red-400' : 'text-neutral-400'}">${label} ${have}/${n}</span>`;
   const est = t.blocked ? '<span class="text-red-400">sobrepeso extremo</span>'
-    : `${t.offroad ? '<span class="text-orange-400">campo traviesa</span> · ' : ''}${Math.round(t.km)} km · ~${Math.round(t.hours)} h${t.camps ? ` · ${t.camps} campamento${t.camps > 1 ? 's' : ''}` : ''}<br>Llevar: ${need(count(WATER), t.water, 'agua')} · ${need(count(FOOD), t.food, 'comida')} · <span class="${t.frontZone || t.radArrival > 50 ? 'text-red-400' : 'text-neutral-400'}">rad ${t.rad >= 0 ? '+' : ''}${Math.round(t.rad)}</span>`;
+    : `${t.offroad ? '<span class="text-orange-400">campo traviesa</span> · ' : ''}${t.km < 10 ? t.km.toFixed(1) : Math.round(t.km)} km · ~${t.hours < 1 ? `${Math.max(1, Math.round(t.hours * 60))} min` : `${Math.round(t.hours)} h`}${t.camps ? ` · ${t.camps} campamento${t.camps > 1 ? 's' : ''}` : ''}<br>Llevar: ${need(count(WATER), t.water, 'agua')} · ${need(count(FOOD), t.food, 'comida')} · <span class="${t.frontZone || t.radArrival > 50 ? 'text-red-400' : 'text-neutral-400'}">rad ${t.rad >= 0 ? '+' : ''}${Math.round(t.rad)}</span>`;
   const ruta = t.desert > 0 && t.desert < 1 ? ` (ruta ${Math.round(t.desert * 100)}% desierto)` : '';
   return `Destino: ${BIOME_UI[to.biome]}${ruta} · peligro ${to.danger} · ${est}`;
 }
@@ -189,7 +238,7 @@ function renderPanel() {
   const buildings = !loc ? `<li class="flex items-center gap-2">
       <div class="flex-1"><div>Entorno <span class="text-[11px] text-neutral-500">(poco botín: agua sucia, latas, chatarra, leña)</span></div>
         <div class="h-1 bg-neutral-800 rounded mt-1"><div class="h-full bg-amber-600 rounded" style="width:${wildP}%"></div></div></div>
-      ${btn('search-wild', wildP >= 100 ? 'Agotado' : `Registrar ${wildP}%`, wildP >= 100 ? 'disabled' : dead)}</li>` : buildingList(loc, dead);
+      ${btn('search-wild', wildP >= 100 ? 'Agotado' : `Registrar ${wildP}%`, wildP >= 100 ? 'disabled' : dead)}</li>` : buildingHere(loc, dead);
 
   // En un nodo: sus carreteras. En campo abierto: los 2 nodos más cercanos.
   const near = (id) => haversineKm(s.player.pos, LOCATIONS[id].coords);
@@ -223,7 +272,7 @@ function renderPanel() {
       ${fireLine()}
       <div class="flex gap-2 mt-2">${btn('rest1', 'Descansar 1 h', dead)}${btn('rest8', 'Dormir 8 h', dead)}</div>
     </section>
-    <section><h3 class="text-xs uppercase tracking-wider text-neutral-500 mb-2">Edificios${loc ? ` <span class="normal-case tracking-normal">· ${CITY_UI[loc.citySize]} · ${loc.buildings.length}</span>` : ''}</h3><ul class="space-y-2">${buildings}</ul></section>
+    <section><h3 class="text-xs uppercase tracking-wider text-neutral-500 mb-2">${loc ? `Edificios <span class="normal-case tracking-normal">· ${CITY_UI[loc.citySize]} · ${loc.buildings.length}</span>` : 'Entorno'}</h3><ul class="space-y-2">${buildings}</ul></section>
     <section><h3 class="text-xs uppercase tracking-wider text-neutral-500 mb-2">${loc ? 'Rutas' : 'Nodos cercanos'}</h3><ul class="space-y-2">${trips}</ul>
       <p class="text-[11px] text-neutral-500 mt-2">Clic en cualquier punto del mapa para ir ahí. Fuera de carretera es campo traviesa (0.7× velocidad, +50% incidentes).</p></section>`;
   const inventario = `
@@ -302,34 +351,21 @@ function renderSilhouette(s) {
 
 // ---------- Edificios ----------
 const CITY_UI = { hamlet: 'caserío', town: 'pueblo', city: 'ciudad', metro: 'gran ciudad' };
-const TYPE_UI = { casa: 'Casas', tienda: 'Tiendas', farmacia: 'Farmacias', gasolinera: 'Gasolineras', taller: 'Talleres', hospital: 'Hospitales', militar: 'Instalaciones militares', purificadora: 'Agua' };
-const GROUP_FROM = 7; // con 7 o más edificios se agrupan por tipo
-const openTypes = new Set(); // grupos abiertos (solo esta sesión; sobrevive a los re-render)
-$('panel-body').addEventListener('toggle', (e) => {
-  const type = e.target.dataset?.type;
-  if (type) e.target.open ? openTypes.add(type) : openTypes.delete(type);
-}, true); // 'toggle' no burbujea: se escucha en captura
 
-function buildingRow(b, dead) {
-  const p = s.exploredBuildings[b.id] || 0;
-  return `<li class="flex items-center gap-2">
-      <div class="flex-1"><div>${esc(b.name)}</div>
+// En una ciudad el panel solo muestra el edificio donde estás; los demás están en el mapa.
+function buildingHere(loc, dead) {
+  const b = buildingAt(s);
+  const done = loc.buildings.filter((x) => (s.exploredBuildings[x.id] || 0) >= 100).length;
+  const row = b ? (() => {
+    const p = s.exploredBuildings[b.id] || 0;
+    const risk = BUILDING_DANGER[b.type] ? ` <span class="text-red-400 text-xs" title="Más vigilado: más incidentes">⚠ peligro ×${BUILDING_DANGER[b.type]}</span>` : '';
+    return `<li class="flex items-center gap-2">
+      <div class="flex-1"><div>${BLD_ICON[b.type] || ''} ${esc(b.name)}${risk}</div>
         <div class="h-1 bg-neutral-800 rounded mt-1"><div class="h-full bg-amber-600 rounded" style="width:${p}%"></div></div></div>
       ${btn('search', p >= 100 ? 'Agotado' : `Buscar ${p}%`, `data-id="${b.id}" ${p >= 100 ? 'disabled' : dead}`)}</li>`;
-}
-
-// Lugares chicos: lista plana. Ciudades: grupos plegables por tipo con su avance.
-function buildingList(loc, dead) {
-  if (loc.buildings.length < GROUP_FROM) return loc.buildings.map((b) => buildingRow(b, dead)).join('');
-  const groups = Object.groupBy(loc.buildings, (b) => b.type);
-  return Object.entries(groups).map(([type, list]) => {
-    const done = list.filter((b) => (s.exploredBuildings[b.id] || 0) >= 100).length;
-    const risk = BUILDING_DANGER[type] ? ` <span class="text-red-400 text-xs" title="Más vigilado: más incidentes">⚠ peligro ×${BUILDING_DANGER[type]}</span>` : '';
-    return `<li><details data-type="${type}" ${openTypes.has(type) ? 'open' : ''}>
-      <summary class="cursor-pointer select-none py-1 text-neutral-300">${TYPE_UI[type] || type} <span class="text-neutral-500 text-xs">(${list.length}${done ? ` · ${done} agotado${done > 1 ? 's' : ''}` : ''})</span>${risk}</summary>
-      <ul class="space-y-2 mt-1 mb-2 pl-3 border-l border-neutral-800">${list.map((b) => buildingRow(b, dead)).join('')}</ul>
-    </details></li>`;
-  }).join('');
+  })() : '';
+  return `${row}<li class="flex items-center gap-2 text-[11px] text-neutral-500"><span class="flex-1">${b ? '' : 'No estás en ningún edificio. '}Toca un punto del mapa para caminar hasta él${done ? ` · ${done} agotado${done > 1 ? 's' : ''}` : ''}.</span>
+    ${btn('center', 'Ver ciudad')}</li>`;
 }
 
 // Aplica las preferencias de layout al DOM (el mapa se recalcula solo vía ResizeObserver).
@@ -382,7 +418,7 @@ const showGameOver = () => modal('Has muerto',
 // Confirmación desde el mapa: muestra la estimación y los riesgos antes de salir.
 function askTravel(dest) {
   const d = resolveDest(dest);
-  if (haversineKm(s.player.pos, d.coords) < 0.5) return; // ya estás ahí
+  if (haversineKm(s.player.pos, d.coords) < MIN_TRIP_KM) return; // ya estás ahí
   const warn = tripWarnings(dest);
   modal(`Viajar a ${d.name}`,
     `<p class="text-neutral-400 text-xs">${tripEst(dest)}</p>${warn.length ? `<ul class="text-red-400 mt-2">${warn.map((w) => `<li>⚠ ${esc(w)}</li>`).join('')}</ul>` : ''}`,
@@ -396,7 +432,7 @@ function showEvent(prefix = '') {
   const ev = EVENTS[s.pendingEvent.id];
   const blocked = ev.choices.map((c) => [c, choiceBlock(s, c)]).filter(([, b]) => b);
   modal(ev.good ? 'Encuentro' : '⚠ Peligro',
-    `${prefix}<p class="${ev.good ? 'text-sky-300' : 'text-red-400'}">${esc(ev.text)}</p>${blocked.map(([c, b]) => `<p class="text-neutral-500 text-xs">${esc(c.label)}: ${esc(b)}.</p>`).join('')}`,
+    `${prefix}<p class="${ev.good ? 'text-sky-300' : 'text-red-400'}">${esc(ev.text)}</p>${s.pendingEvent.foes ? `<p class="text-xs text-neutral-300">Son ${esc(foesText(s.pendingEvent.foes))}. Tu salud: <span class="text-red-400">${Math.round(s.player.stats.salud)}</span>.</p>` : ''}${blocked.map(([c, b]) => `<p class="text-neutral-500 text-xs">${esc(c.label)}: ${esc(b)}.</p>`).join('')}`,
     ev.choices.map((c, i) => ['choose', esc(c.label), `data-i="${i}" ${choiceBlock(s, c) ? 'disabled' : ''}`]));
 }
 
@@ -491,6 +527,7 @@ const ACTIONS = {
         `<p>Llegaste a Durango tras <b>${s.world.day}</b> días.</p><p>Radiación actual: <b>${Math.round(s.player.stats.radiacion)}</b> · Salud: <b>${Math.round(s.player.stats.salud)}</b></p><p class="text-neutral-400 text-xs">Puedes seguir explorando con esta partida.</p>`,
         [['close', 'Seguir explorando'], ['new-confirmed', 'Reiniciar']]);
     } else if (r.interrupted) showEvent(`<p class="text-neutral-400 text-xs">${r.hours.toFixed(1)} h de camino. Te detienes.</p>`);
+    else if (r.ok && r.local && !r.incidents) popupId = buildingAt(s)?.id ?? null; // sin modal: se abre el popup del edificio
     else if (r.ok) modal(r.msg, `<p>${r.hours.toFixed(1)} h de viaje.${r.incidents ? ` <span class="text-red-400">${r.incidents} incidente(s).</span>` : ''}</p><p class="text-neutral-400">Revisa la bitácora.</p>`);
     else if (!isDead(s)) modal('No es posible', `<p>${esc(r.msg)}</p>`);
   },
@@ -504,7 +541,7 @@ const ACTIONS = {
     dropItem(s, +el.dataset.i);
     if (el.dataset.confirmed) $('modal').close();
   },
-  center: () => map.setView(s.player.pos, Math.max(map.getZoom(), 7)),
+  center: () => { const here = currentLocation(s); here ? fitCity(here) : map.setView(s.player.pos, Math.max(map.getZoom(), 7)); },
   rest1: () => rest(s, 1),
   rest8: () => rest(s, 8),
   use: (el) => useItem(s, +el.dataset.i),

@@ -1,6 +1,7 @@
 import { ITEMS } from './data/items.js';
-import { LOCATIONS, LEGACY_BUILDING_IDS } from './data/locations.js';
+import { LOCATIONS, LEGACY_BUILDING_IDS, CITY_RADIUS_KM, buildingSpots } from './data/locations.js';
 import { EVENTS } from './data/events.js';
+import { ENEMIES } from './data/enemies.js';
 
 const SAVE_KEY = 'exodo_sur_save';
 const LOG_MAX = 200;
@@ -46,12 +47,30 @@ export function nearestLocation([lat, lng]) {
 }
 export const currentLocation = (s) => LOCATIONS[s.player.currentLocationId] || null;
 
+// Distancia aproximada en km (equirectangular; sobra para distancias cortas dentro de una ciudad).
+const approxKm = ([a, b], [c, d]) => 111.32 * Math.hypot(a - c, (b - d) * Math.cos(a * Math.PI / 180));
+// Ciudad cuyo radio contiene el punto (null en campo abierto).
+export function cityAt(pos) {
+  const l = nearestLocation(pos);
+  return approxKm(pos, l.coords) <= CITY_RADIUS_KM[l.citySize] + 0.05 ? l : null;
+}
+export const newSeed = () => Math.floor(Math.random() * 2 ** 31);
+export const spotsOf = (s, loc) => buildingSpots(s.world.seed, loc);
+// Edificio en el que estás parado (a menos de 30 m de su punto), o null.
+export function buildingAt(s, pos = s.player.pos) {
+  const loc = currentLocation(s);
+  if (!loc) return null;
+  const spots = spotsOf(s, loc);
+  return loc.buildings.find((b) => approxKm(pos, spots[b.id]) < 0.03) || null;
+}
+
 export const weatherMods = (w) => WEATHER_MODS[w?.weather] || WEATHER_MODS.despejado;
 
 export function newGame() {
   const s = {
-    version: '0.3.0',
-    world: { day: 1, hour: 8, weather: 'despejado', radiationFrontLat: 32.2, fire: null }, // fire: { pos, until } (fogata)
+    version: '0.4.0',
+    // fire: { pos, until } (fogata). seed: posiciones de los edificios en el mapa (fijas durante la partida).
+    world: { day: 1, hour: 8, weather: 'despejado', radiationFrontLat: 32.2, fire: null, seed: newSeed() },
     player: {
       currentLocationId: 'juarez', // null cuando está en campo abierto
       pos: [...LOCATIONS.juarez.coords],
@@ -73,7 +92,7 @@ export function newGame() {
     },
     exploredBuildings: {}, // también celdas de campo abierto: 'wild:<lat>,<lng>'
     reachedDurango: false, // objetivo de Fase 1; evita repetir el modal de victoria
-    pendingEvent: null, // { id, dest, site }: evento con decisión sin resolver (dest: viaje interrumpido; site: tipo de edificio)
+    pendingEvent: null, // { id, dest, site, foes }: evento con decisión sin resolver (dest: viaje interrumpido; site: tipo de edificio; foes: grupo enemigo si se puede pelear)
     log: [],
   };
   log(s, 'El cielo del norte arde. El frente radiactivo avanza hacia el sur. Hay que moverse.');
@@ -233,6 +252,10 @@ export function migrate(s) {
   if (Array.isArray(p.inventory)) for (const i of p.inventory) if (i && !Number.isFinite(i.durability)) i.durability = 100;
   // < 0.3.0: el evento pendiente no sabía en qué tipo de edificio ocurrió.
   if (s.pendingEvent && !('site' in s.pendingEvent)) s.pendingEvent.site = null;
+  // < 0.3.1: sin grupo enemigo sorteado; si hay pelea se sortea al empezarla.
+  if (s.pendingEvent && !('foes' in s.pendingEvent)) s.pendingEvent.foes = null;
+  // < 0.4.0: los edificios no tenían lugar en el mapa; la partida recibe su semilla.
+  if (s.world && !Number.isInteger(s.world.seed)) s.world.seed = newSeed();
   return s;
 }
 
@@ -247,6 +270,7 @@ export function deserialize(text) {
   const ok = typeof s?.version === 'string'
     && [w?.day, w?.hour, w?.radiationFrontLat].every(Number.isFinite)
     && typeof w?.weather === 'string'
+    && Number.isInteger(w.seed)
     && (w.fire === null || (Array.isArray(w.fire?.pos) && w.fire.pos.length === 2 && w.fire.pos.every(Number.isFinite) && Number.isFinite(w.fire.until)))
     && (p?.currentLocationId === null || LOCATIONS[p?.currentLocationId])
     && Array.isArray(p?.pos) && p.pos.length === 2 && p.pos.every(Number.isFinite) && inPlayArea(p.pos)
@@ -257,7 +281,8 @@ export function deserialize(text) {
     && p?.equipped && EQUIP_SLOTS.every((k) => p.equipped[k] === null || ITEMS[p.equipped[k]])
     && s.exploredBuildings && typeof s.exploredBuildings === 'object'
     && (s.pendingEvent === null || (EVENTS[s.pendingEvent?.id]?.choices && validDest(s.pendingEvent.dest)
-      && (s.pendingEvent.site === null || typeof s.pendingEvent.site === 'string')))
+      && (s.pendingEvent.site === null || typeof s.pendingEvent.site === 'string')
+      && (s.pendingEvent.foes === null || (Array.isArray(s.pendingEvent.foes) && s.pendingEvent.foes.length > 0 && s.pendingEvent.foes.every((f) => ENEMIES[f])))))
     && Array.isArray(s.log) && s.log.every((l) => typeof l === 'string');
   return ok ? s : null;
 }
