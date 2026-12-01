@@ -15,12 +15,21 @@ let s = load() || newGame();
 let combat = null;
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const btn = (action, label, extra = '', cls = 'border-neutral-700 hover:bg-neutral-800') =>
-  `<button data-action="${action}" ${extra} class="px-2 py-1 border rounded text-xs disabled:opacity-40 disabled:cursor-not-allowed ${cls}">${label}</button>`;
+const btn = (action, label, extra = '', cls = '') =>
+  `<button data-action="${action}" ${extra} class="btn-metal px-2 py-1 rounded text-xs disabled:opacity-40 disabled:cursor-not-allowed ${cls}">${label}</button>`;
 
+// [etiqueta, color de la barra, color del valor]
 const STAT_UI = {
-  salud: ['Salud', 'bg-red-600'], energia: ['Energía', 'bg-yellow-500'], hambre: ['Hambre', 'bg-orange-500'],
-  sed: ['Sed', 'bg-sky-500'], radiacion: ['Radiación', 'bg-lime-400'],
+  salud: ['Salud', 'bg-green-600', 'text-green-400'], energia: ['Energía', 'bg-sky-600', 'text-sky-400'],
+  hambre: ['Hambre', 'bg-yellow-500', 'text-yellow-400'], sed: ['Sed', 'bg-orange-500', 'text-orange-400'],
+  radiacion: ['Radiación', 'bg-lime-500', 'text-lime-300'],
+};
+const WEATHER_ICON = { despejado: '☀️', calor_extremo: '🌡️', nublado: '☁️', tormenta_polvo: '🌪️' };
+// Iconos del inventario (solo presentación; ítems nuevos sin icono usan 📦).
+const ITEM_ICON = {
+  agua_purificada: '💧', agua_sucia: '💧', lata_frijoles: '🥫', racion_seca: '🍫', pastillas_yodo: '💊', carbon_activado: '🧪',
+  venda: '🩹', botiquin: '🧰', chatarra: '⚙️', cinta_adhesiva: '🧻', lena: '🌲', tela_limpia: '🧣', encendedor: '🔥',
+  filtro_casero: '🧫', gasolina: '⛽', pistola_9mm: '🔫', cuchillo: '🔪', municion_9mm: '📦', mochila_ligera: '🎒', linterna: '🔦',
 };
 const COND_UI = { deshidratacion: 'Deshidratación', inanicion: 'Inanición', enfermedad_radiacion: 'Enf. radiación', sangrado: 'Sangrado' };
 const BIOME_UI = { desierto: 'Desierto', semiarido: 'Semiárido', sierra: 'Sierra', urbano: 'Urbano', selva: 'Selva' };
@@ -40,30 +49,73 @@ const saveUi = () => { try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); }
 // ---------- Mapa ----------
 const map = L.map('map', { zoomControl: true }).setView([28.5, -105.5], 6);
 // CARTO exige API key (gratis) desde 2026: https://carto.com/basemaps/apikey/
-// Sin key se usan tiles de OpenStreetMap oscurecidos por CSS (.tiles-dark en index.html).
+// Sin key se usan tiles de OpenStreetMap. En ambos casos un filtro CSS los vuelve pergamino (.tiles-parchment en index.html).
 const CARTO_KEY = '';
 const tiles = CARTO_KEY
-  ? L.tileLayer(`https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`, {
-    attribution: '&copy; OpenStreetMap contributors &copy; CARTO', maxZoom: 19 })
+  ? L.tileLayer(`https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`, {
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO', maxZoom: 19, className: 'tiles-parchment' })
   : L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '&copy; OpenStreetMap contributors', maxZoom: 19, className: 'tiles-dark' });
+    attribution: '&copy; OpenStreetMap contributors', maxZoom: 19, className: 'tiles-parchment' });
 tiles.addTo(map);
+map.getContainer().insertAdjacentHTML('beforeend', '<div class="paper"></div>'); // textura de papel y viñeta (no recibe clics)
 const W = -180, E = 0, N = 85; // franja de radiación: todo el ancho y hasta el polo
-const radZone = L.rectangle([[0, W], [N, E]], { color: '#dc2626', weight: 1, fillColor: '#dc2626', fillOpacity: 0.28, interactive: false }).addTo(map);
-const radFringe = L.rectangle([[0, W], [0, E]], { stroke: false, fillColor: '#f97316', fillOpacity: 0.12, interactive: false }).addTo(map);
+const radZone = L.rectangle([[0, W], [N, E]], { stroke: false, fillColor: '#b91c1c', fillOpacity: 0.55, interactive: false }).addTo(map);
+// Borde difuminado: franjas de 0.25° al sur del frente, cada vez más tenues (1.5° en total, como antes).
+const radBands = Array.from({ length: 6 }, (_, i) =>
+  L.rectangle([[0, W], [0, E]], { stroke: false, fillColor: '#dc2626', fillOpacity: 0.32 * (1 - i / 6), interactive: false }).addTo(map));
 // Límite hasta donde avanzará el frente (al sur de esta línea, zona segura).
-L.polyline([[FRONT_STOP_LAT, W], [FRONT_STOP_LAT, E]], { color: '#dc2626', weight: 1, dashArray: '2 6', interactive: false }).addTo(map);
+L.polyline([[FRONT_STOP_LAT, W], [FRONT_STOP_LAT, E]], { color: '#7f1d1d', weight: 1, dashArray: '2 6', interactive: false }).addTo(map);
 const A = PLAY_AREA;
-L.rectangle([[A.minLat, A.minLng], [A.maxLat, A.maxLng]], { color: '#a3a3a3', weight: 1, dashArray: '6 6', fill: false, interactive: false }).addTo(map);
+L.rectangle([[A.minLat, A.minLng], [A.maxLat, A.maxLng]], { color: '#3f2a1d', weight: 1.5, dashArray: '6 6', fill: false, interactive: false }).addTo(map);
 // Cualquier cambio de tamaño del contenedor (bitácora, panel, ventana) recalcula el mapa: sin zonas grises ni clics desfasados.
 new ResizeObserver(() => requestAnimationFrame(() => map.invalidateSize())).observe($('map'));
 const routes = L.layerGroup().addTo(map);
 const markers = L.layerGroup().addTo(map);
-const player = L.circleMarker([0, 0], { radius: 7, color: '#fde68a', weight: 3, fillColor: '#f59e0b', fillOpacity: 1, interactive: false }).addTo(map);
+// Jugador: figura con mochila (SVG propio), por encima de todo; los pies marcan la posición.
+const HERO_SVG = `<svg class="hero" width="22" height="34" viewBox="0 0 22 34" aria-hidden="true">
+  <ellipse cx="10" cy="32.5" rx="7" ry="1.4" fill="rgb(0 0 0 / .35)"/>
+  <path d="M7 21 6 32M13 21l1 11" stroke="#2f2a24" stroke-width="3.2" stroke-linecap="round"/>
+  <rect x="12" y="9.5" width="8" height="11.5" rx="2" fill="#556b2f" stroke="#1c1410" stroke-width="1.2"/>
+  <path d="M6.5 10h6a2.5 2.5 0 0 1 2.5 2.5V22H4v-9.5A2.5 2.5 0 0 1 6.5 10z" fill="#7a5a3a" stroke="#1c1410" stroke-width="1.2"/>
+  <circle cx="9.5" cy="5" r="4" fill="#d6b48c" stroke="#1c1410" stroke-width="1.2"/>
+  <path d="M5.5 4.2a4 4 0 0 1 8 0z" fill="#3b3128"/></svg>`;
+const player = L.marker([0, 0], {
+  icon: L.divIcon({ className: '', html: HERO_SVG, iconSize: [22, 34], iconAnchor: [10, 33] }),
+  interactive: false, keyboard: false, zIndexOffset: 2000,
+}).addTo(map);
 const preview = L.layerGroup().addTo(map); // ruta tentativa mientras el modal de viaje está abierto
 const bldLayer = L.layerGroup().addTo(map); // edificios de la ciudad donde estás
 const BLD_ZOOM = 12; // más lejos que esto los edificios se encimarían: solo se ve el nodo
 let lastCity; // ciudad del render anterior: al llegar a otra, el mapa se acerca a ella
+let walkFrom = null; // posición antes de un viaje: renderMap anima la figura desde ahí (solo visual)
+let heroAnim = null; // requestAnimationFrame de la caminata en curso
+
+// Caminata visual de la figura de from a to (el estado ya está en el destino). Al terminar llama a then.
+function animateHero(from, to, then) {
+  if (heroAnim) cancelAnimationFrame(heroAnim);
+  heroAnim = null;
+  const km = haversineKm(from, to);
+  if (km < 0.005 || matchMedia('(prefers-reduced-motion: reduce)').matches) { player.setLatLng(to); return then?.(); }
+  const local = km < 10; // entre edificios de una ciudad
+  // Que se vean la salida y la llegada (en viajes largos, la ruta completa).
+  if (!local || !map.getBounds().contains(from) || !map.getBounds().contains(to)) {
+    map.fitBounds(L.latLngBounds([from, to]), { padding: [60, 60], maxZoom: local ? map.getZoom() : 12, animate: false });
+  }
+  const ms = local ? Math.min(1600, Math.max(600, km * 700)) : 2200;
+  const el = player.getElement();
+  el?.classList.add('walking');
+  el?.classList.toggle('flip', to[1] < from[1]); // mira hacia donde camina
+  const t0 = performance.now();
+  const step = (now) => {
+    const t = Math.min(1, (now - t0) / ms), e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; // ease-in-out
+    player.setLatLng([from[0] + (to[0] - from[0]) * e, from[1] + (to[1] - from[1]) * e]);
+    if (t < 1) { heroAnim = requestAnimationFrame(step); return; }
+    heroAnim = null;
+    el?.classList.remove('walking');
+    then?.();
+  };
+  heroAnim = requestAnimationFrame(step);
+}
 let popupId = null; // edificio con el popup abierto (se reabre tras cada render)
 let pendingDest = null; // destino del modal de viaje abierto (renderMap lo redibuja)
 // Con un evento pendiente hay que decidir: Escape no lo cierra y, si el navegador lo cierra igual, se vuelve a abrir.
@@ -93,16 +145,24 @@ const fitCity = (loc) => map.fitBounds(L.latLng(loc.coords).toBounds(CITY_RADIUS
 
 function renderMap() {
   const here = currentLocation(s);
-  if (here?.id !== lastCity) { lastCity = here?.id; if (here) fitCity(here); } // al cambiar el zoom se redibuja (zoomend)
-  player.setLatLng(s.player.pos).bringToFront();
+  const newCity = here?.id !== lastCity;
+  lastCity = here?.id;
+  if (walkFrom) { // tras un viaje: la figura camina y, si llegó a otra ciudad, el mapa se acerca al final
+    const from = walkFrom;
+    walkFrom = null;
+    animateHero(from, s.player.pos, () => { if (newCity && here) fitCity(here); });
+  } else {
+    if (!heroAnim) player.setLatLng(s.player.pos);
+    if (newCity && here) fitCity(here); // al cambiar el zoom se redibuja (zoomend)
+  }
   const f = s.world.radiationFrontLat;
   radZone.setBounds([[f, W], [N, E]]);
-  radFringe.setBounds([[f - 1.5, W], [f, E]]);
+  radBands.forEach((b, i) => b.setBounds([[f - 0.25 * (i + 1), W], [f - 0.25 * i, E]]));
   routes.clearLayers(); markers.clearLayers(); preview.clearLayers();
   const pd = pendingDest && resolveDest(pendingDest);
   if (pd) {
-    L.polyline([s.player.pos, pd.coords], { color: '#fbbf24', weight: 2, dashArray: '6 6', interactive: false }).addTo(preview);
-    L.circleMarker(pd.coords, { radius: 6, color: '#fbbf24', weight: 2, fill: false, interactive: false }).addTo(preview);
+    L.polyline([s.player.pos, pd.coords], { color: '#b45309', weight: 2.5, dashArray: '6 6', interactive: false }).addTo(preview);
+    L.circleMarker(pd.coords, { radius: 6, color: '#b45309', weight: 2.5, fill: false, interactive: false }).addTo(preview);
   }
   const drawn = new Set();
   for (const loc of Object.values(LOCATIONS)) {
@@ -111,13 +171,13 @@ function renderMap() {
       if (drawn.has(key)) continue;
       drawn.add(key);
       const active = here && (loc.id === here.id || c === here.id);
-      L.polyline([loc.coords, LOCATIONS[c].coords], { color: active ? '#f59e0b' : '#525252', weight: active ? 3 : 2, dashArray: active ? null : '4 6' }).addTo(routes);
+      L.polyline([loc.coords, LOCATIONS[c].coords], { color: active ? '#f3ead7' : '#4a3426', weight: active ? 3.5 : 2, opacity: 0.9, dashArray: active ? null : '3 6', interactive: false }).addTo(routes);
     }
     const isHere = loc.id === here?.id;
     L.circleMarker(loc.coords, {
-      radius: isHere ? 9 : 6, color: isHere ? '#fbbf24' : '#a3a3a3', weight: 2,
-      fillColor: isHere ? '#f59e0b' : '#262626', fillOpacity: 1, bubblingMouseEvents: false,
-    }).bindTooltip(loc.name, { direction: 'top', permanent: isHere })
+      radius: isHere ? 8 : 6, color: isHere ? '#fde68a' : '#f3ead7', weight: 2,
+      fillColor: isHere ? '#b45309' : '#3a332e', fillOpacity: 1, bubblingMouseEvents: false,
+    }).bindTooltip(loc.name, { direction: 'right', offset: [8, 0], permanent: true, className: 'lbl' })
       .on('click', () => { if (!isHere && !isDead(s)) askTravel(loc.id); })
       .addTo(markers);
   }
@@ -130,7 +190,7 @@ function renderBuildings(here) {
   const reopen = popupId;
   bldLayer.clearLayers(); // cierra los popups (popupclose borra popupId)
   if (!here) return;
-  L.circle(here.coords, { radius: CITY_RADIUS_KM[here.citySize] * 1000, color: '#f59e0b', weight: 1, dashArray: '4 6', fill: false, interactive: false }).addTo(bldLayer);
+  L.circle(here.coords, { radius: CITY_RADIUS_KM[here.citySize] * 1000, color: '#7c2d12', weight: 1, dashArray: '4 6', fill: false, interactive: false }).addTo(bldLayer);
   if (map.getZoom() < BLD_ZOOM) return;
   const spots = spotsOf(s, here), at = buildingAt(s);
   for (const b of here.buildings) {
@@ -151,13 +211,13 @@ function bldPopup(b, coords, isAt) {
   const p = s.exploredBuildings[b.id] || 0, dead = isDead(s) ? 'disabled' : '';
   const risk = BUILDING_DANGER[b.type] ? ` <span class="text-red-400" title="Más vigilado: más incidentes">⚠ ×${BUILDING_DANGER[b.type]}</span>` : '';
   let action;
-  if (isAt) action = btn('search', p >= 100 ? 'Agotado' : `Buscar ${p}%`, `data-id="${b.id}" ${p >= 100 ? 'disabled' : dead}`, 'border-amber-700 text-amber-400 hover:bg-amber-950');
+  if (isAt) action = btn('search', p >= 100 ? 'Agotado' : `Buscar ${p}% <kbd class="opacity-60 text-[10px]">B</kbd>`, `data-id="${b.id}" title="Tecla B" ${p >= 100 ? 'disabled' : dead}`, 'border-amber-700 text-amber-400 hover:bg-amber-950');
   else {
     const t = tripInfo(s, coords);
     action = `<span class="text-neutral-400">${t.km.toFixed(1)} km · ~${Math.max(1, Math.round(t.hours * 60))} min</span>
       ${btn('travel', 'Caminar', `data-id="${destKey(coords)}" data-confirmed="1" ${t.blocked ? 'disabled' : dead}`, 'border-amber-700 text-amber-400 hover:bg-amber-950')}`;
   }
-  return `<div class="font-mono text-xs space-y-1.5">
+  return `<div class="text-xs space-y-1.5">
     <div class="font-bold text-neutral-100">${esc(b.name)}${risk}</div>
     <div class="h-1 bg-neutral-700 rounded"><div class="h-full bg-amber-600 rounded" style="width:${p}%"></div></div>
     <div class="flex items-center justify-between gap-2">${action}</div></div>`;
@@ -205,24 +265,34 @@ function tripWarnings(id) {
 }
 
 const bar = (k) => {
-  const v = s.player.stats[k], [label, color] = STAT_UI[k];
-  const cap = k === 'salud' && saludCap(s) < 100 ? ` / ${saludCap(s)}` : '';
+  const v = s.player.stats[k], [label, color, text] = STAT_UI[k];
+  const cap = k === 'salud' && saludCap(s) < 100 ? saludCap(s) : 100;
   return `<div class="min-w-0" title="${label}">
-    <div class="flex justify-between text-[11px] text-neutral-400"><span>${label}</span><span>${Math.round(v)}${cap}</span></div>
-    <div class="h-1.5 bg-neutral-800 rounded"><div class="h-full rounded ${color}" style="width:${v}%"></div></div></div>`;
+    <div class="flex justify-between text-[11px] font-semibold"><span class="text-stone-200">${label}</span><span class="${text}">${Math.round(v)}/${cap}</span></div>
+    <div class="plate h-2 !rounded-sm overflow-hidden"><div class="bar-fill h-full ${color}" style="width:${v}%"></div></div></div>`;
 };
+// Nivel de la radiación que recibes por hora aquí (los mismos umbrales que el panel: > 0.5 es alta).
+const radLevel = (r) => (r > 0.5 ? ['Alta', 'text-red-400'] : r > 0.15 ? ['Media', 'text-amber-400'] : ['Baja', 'text-lime-400']);
 
 function renderHeader() {
   const w = s.world;
   const wm = weatherMods(w);
   const mods = [['sed', wm.sedMult], ['velocidad', wm.speedMult], ['incidentes', wm.incidentMult]]
     .filter(([, m]) => m !== 1).map(([k, m]) => `${k} ×${m}`).join(', ');
-  const clima = mods ? `<span title="${esc(`${wm.label}: ${mods}`)}" class="underline decoration-dotted cursor-help">${esc(wm.label)}</span> <span class="text-neutral-500 text-xs">(${esc(mods)})</span>` : esc(wm.label);
-  $('clock').innerHTML = `Día <b>${w.day}</b> · ${clock(w)} · ${clima} · <span class="text-red-400">Frente ${w.radiationFrontLat.toFixed(2)}° N${w.radiationFrontLat <= FRONT_STOP_LAT ? ' (detenido)' : ''}</span>`;
+  const clima = mods ? `<span title="${esc(`${wm.label}: ${mods}`)}" class="underline decoration-dotted cursor-help">${esc(wm.label)}</span> <span class="text-stone-400 text-xs">(${esc(mods)})</span>` : esc(wm.label);
+  const rad = radiationPerHour(s, s.player.pos[0], (currentLocation(s) || nearestLocation(s.player.pos)).baseRadiation);
+  const [lvl, lvlCls] = radLevel(rad);
+  const box = (html, title = '') => `<span class="plate px-2 py-1 whitespace-nowrap"${title ? ` title="${esc(title)}"` : ''}>${html}</span>`;
+  $('clock').innerHTML = [
+    box(`⏱ Día <b>${w.day}</b>, ${clock(w)}`),
+    box(`${WEATHER_ICON[w.weather] || ''} ${clima}`),
+    box(`<span class="text-yellow-400">☢</span> ${rad >= 0 ? '+' : ''}${rad.toFixed(2)}/h · <b class="${lvlCls}">${lvl}</b>`, 'Radiación que recibes por hora aquí'),
+    box(`<span class="text-red-400">Frente ${w.radiationFrontLat.toFixed(2)}° N${w.radiationFrontLat <= FRONT_STOP_LAT ? ' (detenido)' : ''}</span>`),
+  ].join('');
   $('stats').innerHTML = STAT_KEYS.map(bar).join('');
   const weight = totalWeight(s), max = pesoMaxOf(s);
   $('inv-btn').textContent = `Inventario ${weight.toFixed(1)}/${max} kg`;
-  $('inv-btn').className = `px-2 py-1 text-xs sm:text-sm border rounded hover:bg-neutral-800 ${weight > max ? 'border-orange-600 text-orange-400' : 'border-amber-800'}`;
+  $('inv-btn').className = `btn-metal px-2 py-1 text-xs sm:text-sm rounded ${weight > max ? '!text-orange-400' : '!text-amber-300'}`;
   $('conditions').innerHTML = s.player.conditions
     .map((c) => `<span class="px-2 py-0.5 rounded bg-red-950 border border-red-800 text-red-300 text-xs">${esc(COND_UI[c] || c)}</span>`).join('');
 }
@@ -238,7 +308,7 @@ function renderPanel() {
   const buildings = !loc ? `<li class="flex items-center gap-2">
       <div class="flex-1"><div>Entorno <span class="text-[11px] text-neutral-500">(poco botín: agua sucia, latas, chatarra, leña)</span></div>
         <div class="h-1 bg-neutral-800 rounded mt-1"><div class="h-full bg-amber-600 rounded" style="width:${wildP}%"></div></div></div>
-      ${btn('search-wild', wildP >= 100 ? 'Agotado' : `Registrar ${wildP}%`, wildP >= 100 ? 'disabled' : dead)}</li>` : buildingHere(loc, dead);
+      ${btn('search-wild', wildP >= 100 ? 'Agotado' : `Registrar ${wildP}% <kbd class="opacity-60 text-[10px]">B</kbd>`, `title="Tecla B" ${wildP >= 100 ? 'disabled' : dead}`)}</li>` : buildingHere(loc, dead);
 
   // En un nodo: sus carreteras. En campo abierto: los 2 nodos más cercanos.
   const near = (id) => haversineKm(s.player.pos, LOCATIONS[id].coords);
@@ -254,14 +324,22 @@ function renderPanel() {
     const it = ITEMS[e.itemId];
     const equipped = Object.values(eq).includes(e.itemId);
     const usable = ['consumable', 'medical'].includes(it.category);
-    return `<li class="flex items-center gap-1">
-      <span class="flex-1 ${equipped ? 'text-amber-400' : ''}">${esc(it.name)}${it.stackable ? ` ×${e.qty}` : ''}${equipped ? ' [E]' : ''}
-        <span class="text-neutral-500 text-[11px]">${(it.weight * e.qty).toFixed(1)} kg${e.durability < 100 ? ` · ${e.durability}%` : ''}</span>
-        ${effectsText(it.effects) ? `<span class="block text-[11px] text-sky-300/80">${esc(effectsText(it.effects))}</span>` : ''}</span>
-      ${usable ? btn('use', 'Usar', `data-i="${i}" ${dead}`) : ''}
-      ${canEquip(e.itemId) ? btn('equip', equipped ? 'Quitar' : 'Equipar', `data-i="${i}" ${dead}`) : ''}
-      ${btn('drop', 'Tirar', `data-i="${i}" ${dead}`, 'border-neutral-800 text-neutral-400 hover:bg-neutral-800')}</li>`;
-  }).join('') || '<li class="text-neutral-500">Vacío</li>';
+    // Casilla con icono, como el inventario de la referencia; las acciones van abajo.
+    return `<li class="plate p-2 flex flex-col gap-1 min-w-0 ${equipped ? 'ring-1 ring-amber-600' : ''}">
+      <div class="flex items-start gap-2 min-w-0">
+        <span class="slot-icon plate shrink-0" aria-hidden="true"><span class="${e.itemId === 'agua_sucia' ? 'dirty' : ''}">${ITEM_ICON[e.itemId] || '📦'}</span></span>
+        <div class="min-w-0 text-xs leading-tight">
+          <div class="${equipped ? 'text-amber-400' : 'text-stone-100'}">${esc(it.name)}${it.stackable ? ` ×${e.qty}` : ''}${equipped ? ' [E]' : ''}</div>
+          <div class="text-stone-500 text-[11px]">${(it.weight * e.qty).toFixed(1)} kg${e.durability < 100 ? ` · ${e.durability}%` : ''}</div>
+        </div>
+      </div>
+      ${effectsText(it.effects) ? `<div class="text-[11px] text-sky-300/80 leading-tight">${esc(effectsText(it.effects))}</div>` : ''}
+      <div class="flex flex-wrap gap-1 mt-auto">
+        ${usable ? btn('use', 'Usar', `data-i="${i}" ${dead}`) : ''}
+        ${canEquip(e.itemId) ? btn('equip', equipped ? 'Quitar' : 'Equipar', `data-i="${i}" ${dead}`) : ''}
+        ${btn('drop', 'Tirar', `data-i="${i}" ${dead}`, '!text-stone-400')}
+      </div></li>`;
+  }).join('') || '<li class="text-stone-500 col-span-2">Vacío</li>';
 
   const over = weight > max * 1.5 ? 'text-red-500' : weight > max ? 'text-orange-400' : 'text-neutral-400';
   const lugar = `
@@ -279,7 +357,7 @@ function renderPanel() {
     <section>
       <p class="text-xs mb-2 ${over}">Peso ${weight.toFixed(1)} / ${max} kg${weight > max ? ' — sobrecargado (½ velocidad, 2× energía)' : ''}</p>
       <div class="border-b border-neutral-800 mb-2">${renderSilhouette(s)}</div>
-      <ul class="space-y-1">${inv}</ul>
+      <ul class="grid grid-cols-2 gap-2">${inv}</ul>
     </section>`;
   $('panel-body').innerHTML = ui.tab === 'inv' ? inventario : ui.tab === 'craft' ? crafteo(dead) : lugar;
   $('tab-lugar').textContent = loc ? loc.name : 'Campo abierto';
@@ -362,7 +440,7 @@ function buildingHere(loc, dead) {
     return `<li class="flex items-center gap-2">
       <div class="flex-1"><div>${BLD_ICON[b.type] || ''} ${esc(b.name)}${risk}</div>
         <div class="h-1 bg-neutral-800 rounded mt-1"><div class="h-full bg-amber-600 rounded" style="width:${p}%"></div></div></div>
-      ${btn('search', p >= 100 ? 'Agotado' : `Buscar ${p}%`, `data-id="${b.id}" ${p >= 100 ? 'disabled' : dead}`)}</li>`;
+      ${btn('search', p >= 100 ? 'Agotado' : `Buscar ${p}% <kbd class="opacity-60 text-[10px]">B</kbd>`, `data-id="${b.id}" title="Tecla B" ${p >= 100 ? 'disabled' : dead}`)}</li>`;
   })() : '';
   return `${row}<li class="flex items-center gap-2 text-[11px] text-neutral-500"><span class="flex-1">${b ? '' : 'No estás en ningún edificio. '}Toca un punto del mapa para caminar hasta él${done ? ` · ${done} agotado${done > 1 ? 's' : ''}` : ''}.</span>
     ${btn('center', 'Ver ciudad')}</li>`;
@@ -521,6 +599,7 @@ const ACTIONS = {
     const dest = parseDest(el.dataset.id);
     if (!el.dataset.confirmed) return askTravel(dest); // panel y mapa usan la misma confirmación
     pendingDest = null;
+    walkFrom = [...s.player.pos];
     const r = travel(s, dest);
     if (r.victory) {
       modal('Objetivo alcanzado: Durango',
@@ -584,6 +663,22 @@ const ACTIONS = {
     saveUi();
   },
 };
+
+// Tecla B: buscar donde estás (edificio o entorno). Con el resultado de una búsqueda abierto, lo cierra y vuelve a buscar.
+// No hace nada al escribir en un campo, con Ctrl/Alt/Cmd, con un evento o combate pendiente, ni muerto.
+document.addEventListener('keydown', (ev) => {
+  if (ev.key.toLowerCase() !== 'b' || ev.ctrlKey || ev.altKey || ev.metaKey || ev.repeat) return;
+  if (ev.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  if (combat || s.pendingEvent || isDead(s)) return;
+  const b = buildingAt(s), loc = currentLocation(s);
+  const key = b ? b.id : !loc ? wildKey(s.player.pos) : null;
+  if (!key || (s.exploredBuildings[key] || 0) >= 100) return; // en la ciudad pero fuera de un edificio, o agotado
+  ev.preventDefault();
+  if ($('modal').open) $('modal').close();
+  if (b) ACTIONS.search({ dataset: { id: b.id } });
+  else ACTIONS['search-wild']();
+  render();
+});
 
 document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-action]');

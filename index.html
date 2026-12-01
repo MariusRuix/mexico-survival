@@ -8,72 +8,119 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
-    .leaflet-container { background: #0b0b0b; }
-    .tiles-dark { filter: invert(.8) hue-rotate(180deg) brightness(1.1) contrast(.85) grayscale(.3); }
-    dialog::backdrop { background: rgb(0 0 0 / .7); }
+    /* ---------- Tema: equipo de campo oxidado (solo CSS/SVG, sin imágenes externas) ---------- */
+    body { background: #0f0d0c; }
+    /* Metal desgastado con manchas de óxido */
+    .metal {
+      background:
+        radial-gradient(ellipse at 8% 20%, rgb(140 70 30 / .35), transparent 18%),
+        radial-gradient(ellipse at 70% 85%, rgb(120 60 25 / .30), transparent 16%),
+        radial-gradient(ellipse at 92% 10%, rgb(110 55 20 / .28), transparent 14%),
+        radial-gradient(ellipse at 40% 60%, rgb(0 0 0 / .18), transparent 30%),
+        linear-gradient(180deg, #4b4743 0%, #36322f 45%, #2c2926 100%);
+      border-color: #171514;
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .12), inset 0 -2px 6px rgb(0 0 0 / .55);
+    }
+    /* Placa hundida (contenedores de datos) */
+    .plate {
+      background: linear-gradient(180deg, #1b1917, #26221f);
+      border: 1px solid #0b0a09; border-radius: 6px;
+      box-shadow: inset 0 2px 6px rgb(0 0 0 / .75), 0 1px 0 rgb(255 255 255 / .07);
+    }
+    /* Botones de metal */
+    .btn-metal { background: linear-gradient(180deg, #46423e, #2b2825); border: 1px solid #120f0e !important;
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / .14), 0 1px 2px rgb(0 0 0 / .5); color: #e7dfd1; }
+    .btn-metal:hover { background: linear-gradient(180deg, #55504b, #34302c); }
+    /* Barras de stats con brillo */
+    .bar-fill { background-image: linear-gradient(180deg, rgb(255 255 255 / .35), rgb(255 255 255 / 0) 55%, rgb(0 0 0 / .2)); }
+    /* Mapa tipo pergamino: OSM en sepia + textura de papel y viñeta encima */
+    .leaflet-container { background: #b9a888; font-family: inherit; }
+    /* El filtro va en cada tile (no en la capa): así no se recalcula todo el mapa cada vez que carga un tile */
+    .tiles-parchment .leaflet-tile { filter: sepia(.75) saturate(.65) brightness(.92) contrast(.92) hue-rotate(-8deg); }
+    .paper { position: absolute; inset: 0; pointer-events: none; z-index: 450; mix-blend-mode: multiply;
+      background:
+        radial-gradient(ellipse at center, transparent 55%, rgb(60 35 15 / .55) 100%),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .45 0 0 0 0 .35 0 0 0 0 .22 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E"); }
+    /* Etiquetas de ciudades: texto con halo, sin globo */
+    .leaflet-tooltip.lbl { background: transparent; border: 0; box-shadow: none; padding: 0; color: #1c1410; font-weight: 700; font-size: 12px;
+      text-shadow: 0 0 2px #f3ead7, 0 0 3px #f3ead7, 0 0 4px #f3ead7; }
+    .leaflet-tooltip.lbl::before { display: none; }
+    .leaflet-control-zoom a { background: linear-gradient(180deg, #46423e, #2b2825) !important; color: #e7dfd1 !important; border-color: #120f0e !important; }
+    .leaflet-control-attribution { background: rgb(30 27 25 / .75) !important; color: #a8a29e !important; }
+    .leaflet-control-attribution a { color: #d6c7a8 !important; }
+    /* Jugador: figura con mochila (SVG en ui.js) */
+    .hero { filter: drop-shadow(0 2px 2px rgb(0 0 0 / .6)); transform-origin: 10px 33px; }
+    .flip .hero { transform: scaleX(-1); }
+    .walking .hero { animation: bob .18s ease-in-out infinite alternate; } /* paso: sube y baja mientras camina */
+    @keyframes bob { from { translate: 0 0; } to { translate: 0 -2.5px; } }
     /* Edificios en el mapa (ver renderBuildings en ui.js) */
     .bld { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; font-size: 15px; line-height: 1;
-      border-radius: 9999px; background: #1c1917; border: 2px solid #a3a3a3; box-shadow: 0 1px 4px rgb(0 0 0 / .6); cursor: pointer; }
-    .bld-done { opacity: .45; filter: grayscale(1); }
-    .bld-here { border-color: #fbbf24; box-shadow: 0 0 0 3px rgb(245 158 11 / .45); }
-    .bld-popup .leaflet-popup-content-wrapper, .bld-popup .leaflet-popup-tip { background: #171717; color: #e5e5e5; border: 1px solid #92400e; }
+      border-radius: 9999px; background: radial-gradient(circle at 35% 30%, #4a4440, #1f1b19); border: 2px solid #e7dfd1;
+      box-shadow: 0 2px 4px rgb(0 0 0 / .6); cursor: pointer; }
+    .bld-done { opacity: .5; filter: grayscale(1); }
+    .bld-here { border-color: #fbbf24; box-shadow: 0 0 0 3px rgb(245 158 11 / .5); }
+    .bld-popup .leaflet-popup-content-wrapper, .bld-popup .leaflet-popup-tip { background: #1f1c1a; color: #e5e5e5; border: 1px solid #7c3f1d; }
     .bld-popup .leaflet-popup-content { margin: 10px 12px; }
-    .scroll-thin { scrollbar-width: thin; scrollbar-color: #444 transparent; }
+    /* Inventario: casillas con icono */
+    .slot-icon { width: 2.25rem; height: 2.25rem; font-size: 1.35rem; display: flex; align-items: center; justify-content: center; }
+    .dirty { filter: sepia(1) saturate(2.5) hue-rotate(-20deg) brightness(.75); }
+    dialog::backdrop { background: rgb(0 0 0 / .7); }
+    .scroll-thin { scrollbar-width: thin; scrollbar-color: #5a4a3f transparent; }
   </style>
 </head>
-<body class="h-full bg-neutral-950 text-neutral-200 font-mono text-sm flex flex-col overflow-hidden">
+<body class="h-full text-stone-200 font-sans text-sm flex flex-col overflow-hidden">
 
-  <!-- Barra superior: reloj, frente, stats vitales y controles de layout -->
-  <header class="border-b border-red-900/60 bg-neutral-900 px-3 py-2 flex flex-wrap items-center gap-x-4 gap-y-2">
-    <h1 class="text-base sm:text-lg font-bold tracking-widest text-amber-500">ÉXODO SUR</h1>
-    <div id="clock" class="text-neutral-300 text-xs sm:text-sm"></div>
-    <div id="stats" class="order-last w-full grid grid-cols-3 sm:grid-cols-5 gap-x-4 gap-y-1"></div>
+  <!-- Barra superior: reloj, clima, radiación, stats vitales y controles de layout -->
+  <header class="metal border-b-2 px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+    <h1 class="text-base sm:text-lg font-extrabold tracking-widest text-amber-500 [text-shadow:0_1px_0_#000]">ÉXODO SUR</h1>
+    <div id="clock" class="flex flex-wrap gap-2 text-xs sm:text-sm"></div>
+    <div id="stats" class="order-last w-full grid grid-cols-3 sm:grid-cols-5 gap-x-3 gap-y-1"></div>
     <div id="conditions" class="flex gap-1 flex-wrap"></div>
     <div class="flex gap-2 flex-wrap ml-auto">
       <button id="inv-btn" data-action="open-inv" aria-controls="panel"></button>
-      <button id="panel-btn" data-action="toggle-panel" aria-controls="panel" class="px-2 py-1 text-xs sm:text-sm border border-neutral-700 rounded hover:bg-neutral-800"></button>
-      <button data-action="export" class="px-2 py-1 text-xs sm:text-sm border border-neutral-700 rounded hover:bg-neutral-800">Exportar</button>
-      <label class="px-2 py-1 text-xs sm:text-sm border border-neutral-700 rounded hover:bg-neutral-800 cursor-pointer">Importar
+      <button id="panel-btn" data-action="toggle-panel" aria-controls="panel" class="btn-metal px-2 py-1 text-xs sm:text-sm rounded"></button>
+      <button data-action="export" class="btn-metal px-2 py-1 text-xs sm:text-sm rounded">Exportar</button>
+      <label class="btn-metal px-2 py-1 text-xs sm:text-sm rounded cursor-pointer">Importar
         <input id="import-file" type="file" accept=".json,application/json" class="sr-only">
       </label>
-      <button data-action="new" class="px-2 py-1 text-xs sm:text-sm border border-red-800 text-red-400 rounded hover:bg-red-950">Nueva</button>
+      <button data-action="new" class="btn-metal px-2 py-1 text-xs sm:text-sm rounded !text-red-400">Nueva</button>
     </div>
   </header>
 
   <!-- En pantallas chicas el panel va debajo del mapa; desde md, a la derecha -->
-  <main class="flex-1 flex flex-col md:flex-row min-h-0">
-    <section class="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-      <div class="relative flex-1 min-h-[200px]">
+  <main class="metal flex-1 flex flex-col md:flex-row min-h-0 gap-2 p-2">
+    <section class="flex-1 flex flex-col min-w-0 min-h-0 gap-2">
+      <div class="relative flex-1 min-h-[200px] rounded-md overflow-hidden border-4 border-[#141210] shadow-[inset_0_0_0_1px_#5b4636,0_2px_6px_#000]">
         <div id="map" class="absolute inset-0" aria-label="Mapa de México"></div>
-        <!-- z por encima de los paneles de Leaflet (400) -->
-        <button data-action="center" title="Centrar el mapa en tu posición" class="absolute top-2 right-2 z-[1000] px-2 py-1 text-xs bg-neutral-900/90 border border-neutral-700 rounded hover:bg-neutral-800">⌖ Centrar</button>
+        <!-- z por encima de los paneles de Leaflet (400) y de la textura -->
+        <button data-action="center" title="Centrar el mapa en tu posición" class="btn-metal absolute top-2 right-2 z-[1000] px-2 py-1 text-xs rounded">⌖ Centrar</button>
       </div>
-      <div class="border-t border-neutral-800 bg-neutral-900/80">
+      <div class="plate">
         <div class="flex items-center gap-3 px-3 py-1.5">
-          <h2 class="text-xs uppercase tracking-wider text-neutral-500 shrink-0">Bitácora</h2>
+          <h2 class="text-xs font-bold uppercase tracking-wider text-amber-600/90 shrink-0">Bitácora</h2>
           <p id="log-last" class="flex-1 min-w-0 truncate text-xs"></p>
-          <button id="log-btn" data-action="toggle-log" aria-controls="log" class="ml-auto shrink-0 px-2 py-0.5 border border-neutral-700 rounded text-xs hover:bg-neutral-800"></button>
+          <button id="log-btn" data-action="toggle-log" aria-controls="log" class="btn-metal ml-auto shrink-0 px-2 py-0.5 rounded text-xs"></button>
         </div>
-        <ol id="log" class="h-32 md:h-36 overflow-y-auto scroll-thin px-3 pb-2 space-y-0.5 text-xs" aria-live="polite"></ol>
+        <ol id="log" class="h-28 md:h-32 overflow-y-auto scroll-thin px-3 pb-2 space-y-0.5 text-xs font-mono" aria-live="polite"></ol>
       </div>
     </section>
 
-    <aside id="panel" class="w-full md:w-[380px] h-[40vh] md:h-auto shrink-0 min-h-0 flex flex-col border-t md:border-t-0 md:border-l border-neutral-800 bg-neutral-900">
-      <div role="tablist" aria-label="Panel" class="flex items-stretch border-b border-neutral-800 text-xs">
+    <aside id="panel" class="plate w-full md:w-[380px] h-[40vh] md:h-auto shrink-0 min-h-0 flex flex-col">
+      <div role="tablist" aria-label="Panel" class="flex items-stretch border-b border-black/60 text-xs">
         <button id="tab-lugar" role="tab" data-action="tab" data-tab="lugar" class="flex-1 px-3 py-2 border-b-2"></button>
         <button id="tab-inv" role="tab" data-action="tab" data-tab="inv" class="flex-1 px-3 py-2 border-b-2"></button>
         <button id="tab-craft" role="tab" data-action="tab" data-tab="craft" class="px-3 py-2 border-b-2">Crafteo</button>
-        <button data-action="toggle-panel" aria-label="Cerrar panel" title="Cerrar panel" class="px-3 text-neutral-500 hover:text-neutral-200">✕</button>
+        <button data-action="toggle-panel" aria-label="Cerrar panel" title="Cerrar panel" class="px-3 text-stone-500 hover:text-stone-200">✕</button>
       </div>
       <div id="panel-body" role="tabpanel" class="flex-1 min-h-0 overflow-y-auto scroll-thin p-4 space-y-5"></div>
     </aside>
   </main>
 
-  <dialog id="modal" class="m-auto bg-neutral-900 text-neutral-200 border border-amber-700/60 rounded-lg p-0 w-[min(90vw,420px)]">
+  <dialog id="modal" class="metal m-auto text-stone-200 border-2 rounded-lg p-0 w-[min(90vw,420px)]">
     <div class="p-5 space-y-3">
       <h3 id="modal-title" class="text-amber-500 font-bold"></h3>
-      <div id="modal-body" class="text-sm space-y-1"></div>
-      <div id="modal-actions" class="flex flex-wrap justify-end gap-2 pt-2"></div>
+      <div id="modal-body" class="plate p-3 text-sm space-y-1"></div>
+      <div id="modal-actions" class="flex flex-wrap justify-end gap-2 pt-1"></div>
     </div>
   </dialog>
 

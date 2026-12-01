@@ -17,7 +17,7 @@ No hay build ni dependencias que instalar.
 ### Lo básico
 
 - **Viajar:** clic en un nodo o en cualquier punto del mapa dentro del rectángulo punteado. Un modal estima horas, km, agua y comida necesarias y radiación. Fuera de carretera es campo traviesa (más lento y peligroso).
-- **Saquear:** al llegar a una ciudad, sus edificios aparecen como puntos en el mapa. Clic en uno → **Caminar** hasta él → **Buscar** (30 min, −5 energía). En campo abierto puedes **Registrar el entorno**.
+- **Saquear:** al llegar a una ciudad, sus edificios aparecen como puntos en el mapa. Clic en uno → **Caminar** hasta él → **Buscar** (30 min, −5 energía), o presiona **B**. En campo abierto puedes **Registrar el entorno** (también con **B**).
 - **Sobrevivir:** vigila salud, energía, hambre, sed y radiación. Descansa, duerme, usa ítems desde el inventario y craftea (fogata, hervir o filtrar agua, vendas).
 - **Eventos y combate:** algunos eventos piden decidir; contra saqueadores puedes **Pelear** en una cuadrícula 8×6 con puntos de acción y coberturas.
 - **Objetivo:** llegar a Durango antes de que el frente te alcance.
